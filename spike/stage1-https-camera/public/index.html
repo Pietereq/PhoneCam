@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>PhoneCam — Etap 1 (Test HTTPS i kamery)</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <div>
+        <h1>PhoneCam</h1>
+        <p class="subtitle">Etap 1 — Spike HTTPS + kamera iPhone (bez audio)</p>
+      </div>
+      <span id="statusBadge" class="badge badge-idle">Rozłączono</span>
+    </header>
+
+    <section id="securityBanner" class="banner banner-info" aria-live="polite">
+      Sprawdzanie bezpiecznego kontekstu HTTPS...
+    </section>
+
+    <section class="card">
+      <div class="video-shell">
+        <video id="preview" autoplay playsinline muted></video>
+        <div id="videoPlaceholder" class="video-placeholder">
+          <p><strong>Podgląd nieaktywny</strong></p>
+          <p>Po kliknięciu „Uruchom kamerę” Safari poprosi o dostęp wyłącznie do aparatu (mikrofon jest wyłączony).</p>
+        </div>
+      </div>
+
+      <div class="controls-grid">
+        <div class="control-group">
+          <span class="label">Jakość (cel)</span>
+          <div class="segmented" role="group" aria-label="Wybór jakości">
+            <button type="button" id="btn1080p" class="seg-btn active" data-quality="1080p">1080p</button>
+            <button type="button" id="btn720p" class="seg-btn" data-quality="720p">720p</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="label">Aparat</span>
+          <div class="segmented" role="group" aria-label="Wybór aparatu">
+            <button type="button" id="btnRear" class="seg-btn active" data-facing="environment">Tylny</button>
+            <button type="button" id="btnFront" class="seg-btn" data-facing="user">Przedni</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button type="button" id="btnStart" class="btn btn-primary">Uruchom kamerę</button>
+        <button type="button" id="btnStop" class="btn btn-danger" disabled>Zatrzymaj kamerę</button>
+      </div>
+    </section>
+
+    <section id="warningBox" class="banner banner-warn hidden" aria-live="polite"></section>
+
+    <section class="card">
+      <h2>Rzeczywiste parametry strumienia (<code>track.getSettings()</code>)</h2>
+      <dl class="metrics">
+        <div>
+          <dt>Wybrany tryb (cel)</dt>
+          <dd id="metricTarget">1080p (1920×1080 @ 30 FPS)</dd>
+        </div>
+        <div>
+          <dt>Rzeczywiste <code>getSettings()</code></dt>
+          <dd id="metricSettings">—</dd>
+        </div>
+        <div>
+          <dt>Element <code>&lt;video&gt;</code></dt>
+          <dd id="metricVideo">—</dd>
+        </div>
+        <div>
+          <dt>Rzeczywisty FPS</dt>
+          <dd id="metricFps">—</dd>
+        </div>
+        <div>
+          <dt>Aparat / facingMode</dt>
+          <dd id="metricFacing">—</dd>
+        </div>
+        <div>
+          <dt>Ścieżki audio (mikrofon)</dt>
+          <dd id="metricAudio">0 (wyłączony)</dd>
+        </div>
+      </dl>
+
+      <details>
+        <summary>Surowy obiekt <code>track.getSettings()</code> i log zdarzeń</summary>
+        <pre id="rawSettings">{}</pre>
+        <pre id="eventLog"></pre>
+      </details>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

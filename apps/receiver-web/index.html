@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PhoneCam Receiver</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: #090a0b;
+      overflow: hidden;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      color: #9a9fa8;
+    }
+    #remoteVideo {
+      position: fixed;
+      width: 2px;
+      height: 2px;
+      opacity: 0.001;
+      pointer-events: none;
+    }
+    #stageCanvas {
+      width: 100vw;
+      height: 100vh;
+      object-fit: contain;
+      display: block;
+      background: #000000;
+    }
+    .standby {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      background: #0b0c0e;
+      text-align: center;
+      padding: 24px;
+    }
+    .standby.hidden { display: none; }
+    .tag {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      padding: 4px 10px;
+      border: 1px solid #26282e;
+      border-radius: 4px;
+      color: #cbd5e1;
+    }
+    .desc { font-size: 13px; color: #707580; max-width: 360px; }
+  </style>
+</head>
+<body>
+  <video id="remoteVideo" autoplay playsinline muted></video>
+  <canvas id="stageCanvas" width="1280" height="720"></canvas>
+  <div id="standby" class="standby">
+    <div class="tag" id="standbyTag">PHONECAM · OCZEKIWANIE NA SYGNAŁ</div>
+    <div class="desc" id="standbyDesc">Połącz iPhone'a w aplikacji PhoneCam, aby rozpocząć transmisję wideo.</div>
+  </div>
+  <script type="module" src="/receiver/app.js"></script>
+</body>
+</html>

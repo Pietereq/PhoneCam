@@ -1,0 +1,19 @@
+# Dependencies & build artifacts
+/target/
+node_modules/
+dist/
+
+# Local TLS private keys & generated certificates (NEVER commit!)
+certs/
+*.key
+*.pem
+*.crt
+*.cer
+*.mobileconfig
+*.srl
+
+# Logs & OS files
+*.log
+*.lnk
+.DS_Store
+Thumbs.db

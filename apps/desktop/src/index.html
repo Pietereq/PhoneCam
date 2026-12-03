@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PhoneCam</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2318191c' stroke='%2332353d' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%23f2f3f5' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%23e5484d'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/desktop/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <svg class="brand-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="2.5" y="4.5" width="19" height="15" rx="3" stroke="currentColor" stroke-width="1.75"/>
+            <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.75"/>
+            <circle cx="18" cy="8" r="1.2" fill="#e5484d"/>
+          </svg>
+          <span class="brand-title">PhoneCam</span>
+          <span class="version-tag" id="appVersionTag">v0.3.0</span>
+        </div>
+
+        <nav class="tabs" role="tablist">
+          <button type="button" class="tab active" data-tab="monitor" role="tab">Podgląd</button>
+          <button type="button" class="tab" data-tab="network" role="tab">
+            Sieć i Firewall
+            <span id="networkAlertDot" class="tab-dot hidden"></span>
+          </button>
+          <button type="button" class="tab" data-tab="obs" role="tab">Kamera Win i OBS</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div class="theme-picker" role="group" aria-label="Motyw aplikacji">
+          <select id="themeSelect" class="select select-compact" title="Motyw wyglądu">
+            <option value="graphite">Motyw: Studio Graphite</option>
+            <option value="oled">Motyw: OLED Obsidian</option>
+            <option value="daylight">Motyw: Swiss Daylight</option>
+            <option value="nord">Motyw: Arctic Slate</option>
+            <option value="amber">Motyw: Analog Console</option>
+          </select>
+        </div>
+        <div class="server-pill" id="serverPill">
+          <span class="dot" id="serverDot"></span>
+          <span id="serverLabel">Uruchamianie...</span>
+        </div>
+        <button type="button" id="btnCheckUpdate" class="btn btn-sm" title="Sprawdź aktualizacje na GitHub">Aktualizacje</button>
+        <button type="button" id="btnToggleServer" class="btn btn-sm">Zatrzymaj serwer</button>
+      </div>
+    </header>
+
+    <div id="updateBanner" class="update-banner hidden" role="status">
+      <div class="update-banner-text">
+        <span class="dot ok"></span>
+        <span id="updateBannerLabel">Dostępna aktualizacja PhoneCam</span>
+      </div>
+      <div class="update-banner-actions">
+        <button type="button" id="btnInstallUpdate" class="btn btn-primary btn-sm">Pobierz i zainstaluj</button>
+        <button type="button" id="btnOpenRelease" class="btn btn-sm">Zobacz na GitHub</button>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- TAB 1: MONITOR & PAIRING -->
+    <main id="tab-monitor" class="view view-monitor">
+      <section class="stage-col">
+        <div class="monitor-frame">
+          <div class="monitor-bar">
+            <div class="monitor-status">
+              <span class="dot" id="phoneDot"></span>
+              <span id="phoneStateLabel">Oczekiwanie na iPhone</span>
+            </div>
+            <div class="monitor-badges">
+              <span class="mono-chip" id="vcamStatusChip">KAMERA WIN: WYŁ.</span>
+              <span class="mono-chip" id="obsStatusChip">OBS: NIEAKTYWNY</span>
+              <span class="mono-chip">AUDIO: WYŁ.</span>
+            </div>
+          </div>
+
+          <div class="viewport-wrap">
+            <iframe id="receiverFrame" class="receiver-frame" title="Podgląd kamery PhoneCam" allow="autoplay"></iframe>
+            <div id="previewPausedCover" class="paused-cover hidden">
+              <div class="paused-tag">PODGLĄD WSTRZYMANY (TRYB OBS)</div>
+              <p>Strumień trafia bezpośrednio do OBS Studio — podgląd w oknie jest wstrzymany, aby ograniczyć nagrzewanie iPhone'a.</p>
+              <button type="button" id="btnResumeLocalPreview" class="btn btn-sm">Wznów podgląd w oknie</button>
+            </div>
+            <div id="serverStoppedCover" class="paused-cover hidden">
+              <div class="paused-tag">SERWER HTTPS ZATRZYMANY</div>
+              <p>Uruchom serwer lokalny, aby połączyć iPhone'a i udostępnić kamerę.</p>
+              <button type="button" id="btnStartFromCover" class="btn btn-primary">Uruchom serwer</button>
+            </div>
+          </div>
+
+          <div id="streamWarning" class="inline-warn hidden"></div>
+
+          <div class="telemetry-strip">
+            <div class="metric">
+              <span class="metric-label">Rozdzielczość</span>
+              <span class="metric-value" id="mRes">—</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Płynność</span>
+              <span class="metric-value" id="mFps">—</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Bitrate</span>
+              <span class="metric-value" id="mBitrate">—</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Połączenie</span>
+              <span class="metric-value" id="mTransport">—</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="control-deck">
+          <div class="deck-group">
+            <span class="deck-label">Jakość</span>
+            <div class="segmented" role="group" aria-label="Jakość wideo">
+              <button type="button" id="btnQ1080" class="seg active">1080p</button>
+              <button type="button" id="btnQ720" class="seg">720p</button>
+            </div>
+          </div>
+
+          <div class="deck-group">
+            <span class="deck-label">Płynność (FPS)</span>
+            <div class="segmented seg-compact" role="group" aria-label="Płynność FPS">
+              <button type="button" id="btnFps30" class="seg active">30</button>
+              <button type="button" id="btnFps60" class="seg">60</button>
+              <button type="button" id="btnFpsMax" class="seg">Max</button>
+            </div>
+          </div>
+
+          <div class="deck-group">
+            <span class="deck-label">Wirtualna kamera Windows</span>
+            <div class="vcam-deck-toggle">
+              <label class="switch">
+                <input type="checkbox" id="toggleVcamDeck" />
+                <span class="slider"></span>
+              </label>
+              <span id="vcamDeckLabel" class="vcam-deck-label">Wyłączona</span>
+            </div>
+          </div>
+
+          <div class="deck-group">
+            <span class="deck-label">Aparat</span>
+            <div class="readonly-pill" id="phoneFacingReadout">Tylny · z iPhone</div>
+          </div>
+
+          <div class="deck-actions">
+            <button type="button" id="btnDisconnectPhone" class="btn btn-danger" disabled>Rozłącz</button>
+          </div>
+        </div>
+
+        <section class="panel-card studio-rack">
+          <div class="panel-head">
+            <div>
+              <h2>Studio FX · Kadr i obraz na żywo</h2>
+              <p class="panel-sub">Działa na żywo w podglądzie, wirtualnej kamerze Windows oraz w OBS — także po zminimalizowaniu okna.</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" id="btnPrivacy" class="btn btn-sm">Prywatność / BRB</button>
+              <button type="button" id="btnFreeze" class="btn btn-sm">Zamroź</button>
+              <button type="button" id="btnTorchPc" class="btn btn-sm" disabled>Latarka LED</button>
+              <button type="button" id="btnSnapshot" class="btn btn-sm">Zdjęcie PNG</button>
+              <button type="button" id="btnResetFx" class="btn btn-sm">Reset</button>
+            </div>
+          </div>
+
+          <div class="fx-toolbar">
+            <button type="button" id="btnMirror" class="btn btn-sm">Odbicie lustrzane</button>
+            <button type="button" id="btnRotate" class="btn btn-sm">Obrót: 0°</button>
+            <button type="button" id="btnFillCrop" class="btn btn-sm">Kadr: Wypełnij 16:9</button>
+
+            <div class="fx-presets" role="group" aria-label="Presety kolorów">
+              <button type="button" class="preset-btn active" data-preset="natural">Naturalny</button>
+              <button type="button" class="preset-btn" data-preset="crisp">Studio Crisp</button>
+              <button type="button" class="preset-btn" data-preset="cinematic">Cinematic</button>
+              <button type="button" class="preset-btn" data-preset="noir">Noir B&amp;W</button>
+              <button type="button" class="preset-btn" data-preset="night">Night Boost</button>
+            </div>
+          </div>
+
+          <div class="sliders-grid">
+            <label class="slider-field">
+              <div class="slider-head"><span>Jasność</span><span id="valBrightness" class="mono-mini">100%</span></div>
+              <input type="range" id="rngBrightness" min="50" max="160" step="2" value="100" />
+            </label>
+            <label class="slider-field">
+              <div class="slider-head"><span>Kontrast</span><span id="valContrast" class="mono-mini">100%</span></div>
+              <input type="range" id="rngContrast" min="50" max="160" step="2" value="100" />
+            </label>
+            <label class="slider-field">
+              <div class="slider-head"><span>Nasycenie</span><span id="valSaturation" class="mono-mini">100%</span></div>
+              <input type="range" id="rngSaturation" min="0" max="180" step="2" value="100" />
+            </label>
+            <label class="slider-field">
+              <div class="slider-head"><span>Temperatura</span><span id="valWarmth" class="mono-mini">0</span></div>
+              <input type="range" id="rngWarmth" min="-30" max="30" step="2" value="0" />
+            </label>
+          </div>
+        </section>
+      </section>
+
+      <aside class="inspector-col">
+        <section class="panel-card">
+          <div class="panel-head">
+            <h2>Połączenie iPhone (Safari)</h2>
+            <div class="mini-seg">
+              <button type="button" id="qrModePair" class="mini-seg-btn active">Kamera</button>
+              <button type="button" id="qrModeCa" class="mini-seg-btn">Certyfikat CA</button>
+            </div>
+          </div>
+
+          <div id="qrHint" class="panel-hint">
+            Zeskanuj aparatem iPhone'a, aby otworzyć stronę kamery po HTTPS z wpisanym kodem parowania.
+          </div>
+
+          <div class="qr-box">
+            <div id="qrContainer" class="qr-svg"></div>
+          </div>
+
+          <div id="pairMetaBox" class="pair-meta">
+            <div>
+              <span class="meta-label">Kod parowania</span>
+              <div class="pair-code-line">
+                <span id="pairCodeVal" class="pair-code">------</span>
+                <span id="pairCountdown" class="pair-ttl">5:00</span>
+              </div>
+            </div>
+            <button type="button" id="btnRegenCode" class="btn btn-sm">Nowy kod</button>
+          </div>
+
+          <div class="url-copy-row">
+            <input type="text" id="qrUrlInput" readonly />
+            <button type="button" id="btnCopyQrUrl" class="btn btn-sm">Kopiuj</button>
+          </div>
+
+          <div class="sub-url-note">
+            Adres alternatywny (mDNS): <code id="fallbackUrlText">—</code>
+          </div>
+        </section>
+
+        <section class="panel-card readiness-card">
+          <div class="panel-head">
+            <h2>Gotowość sieci LAN</h2>
+            <button type="button" id="btnGoNetwork" class="link-btn">Konfiguruj →</button>
+          </div>
+          <div class="readiness-list">
+            <div class="readiness-row">
+              <span>Profil sieci Windows</span>
+              <span id="quickProfileBadge" class="status-tag">Sprawdzanie...</span>
+            </div>
+            <div class="readiness-row">
+              <span>Reguła Windows Firewall</span>
+              <span id="quickFirewallBadge" class="status-tag">Sprawdzanie...</span>
+            </div>
+            <div class="readiness-row">
+              <span>Nazwa mDNS (.local)</span>
+              <span id="quickMdnsBadge" class="status-tag">—</span>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- TAB 2: NETWORK, FIREWALL & SYSTEM TOGGLES -->
+    <main id="tab-network" class="view view-single hidden">
+      <div class="settings-grid">
+        <section class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>Zapora Windows i profil sieci</h2>
+              <p class="panel-sub">Zmiany zapory i profilu sieci wymagają potwierdzenia standardowego okna Windows UAC.</p>
+            </div>
+            <button type="button" id="btnRefreshNetwork" class="btn btn-sm">Odśwież stan</button>
+          </div>
+
+          <div id="networkBanner" class="inline-warn hidden"></div>
+
+          <div id="ethernetQuickActions" class="quick-actions-box">
+            <div class="quick-actions-row">
+              <button type="button" id="btnQuickFixLan" class="btn btn-primary btn-sm">Przełącz Ethernet na Prywatną + włącz zaporę (UAC)</button>
+              <button type="button" id="btnOpenWinNetSettings" class="btn btn-sm">Otwórz Ustawienia sieci Windows</button>
+            </div>
+            <div id="winSettingsGuide" class="guide-box hidden">
+              <strong>Jak ręcznie zmienić profil Ethernet na prywatny w Windows 11:</strong>
+              <ol>
+                <li>W otwartym oknie <strong>Ustawienia Windows → Sieć i internet → Ethernet</strong> kliknij nazwę aktywnego połączenia (lub przewiń do sekcji <strong>Typ profilu sieciowego</strong>).</li>
+                <li>Zaznacz <strong>Sieć prywatna (zalecane)</strong>.</li>
+                <li>Wróć tutaj i kliknij <strong>Odśwież stan</strong> w prawym górnym rogu karty.</li>
+              </ol>
+            </div>
+          </div>
+
+          <div id="profilesList" class="profiles-list"></div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Reguła Windows Firewall (TCP 8443, 8080 — tylko sieć lokalna)</div>
+              <div class="setting-desc" id="fwDesc">Pozwala iPhone'owi w tej samej podsieci LAN połączyć się z serwerem PhoneCam.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleFirewall" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row sub-row">
+            <div class="setting-info">
+              <div class="setting-title">Zezwól regule Firewall także w sieci Publicznej</div>
+              <div class="setting-desc">Użyj tylko wtedy, gdy nie chcesz przełączać profilu karty sieciowej na Sieć prywatną.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleAllowPublicFw" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>Interfejs LAN i preferencje aplikacji</h2>
+              <p class="panel-sub">Ustawienia niesekretne zapisywane lokalnie w %APPDATA%\PhoneCam\config.json.</p>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Aktywny interfejs sieciowy LAN</div>
+              <div class="setting-desc">Adres IP używany w certyfikacie SAN oraz kodach QR (mDNS: <code id="netMdnsHost">—</code>).</div>
+            </div>
+            <select id="selectInterface" class="select"></select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Automatyczny start serwera HTTPS przy uruchomieniu</div>
+              <div class="setting-desc">Po otwarciu aplikacji PhoneCam serwer startuje natychmiast bez ręcznych komend.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleAutoStart" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Wstrzymaj podgląd w oknie, gdy OBS jest aktywny</div>
+              <div class="setting-desc">Ogranicza obciążenie i nagrzewanie iPhone'a podczas długich transmisji w OBS.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="togglePauseOnObs" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </section>
+
+        <section class="panel-card full-span">
+          <div class="panel-head">
+            <div>
+              <h2>Lokalny certyfikat TLS (HTTPS dla Safari)</h2>
+              <p class="panel-sub">Certyfikat serwera odnawia się automatycznie przy zmianie IP DHCP pod tym samym Root CA.</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" id="btnRenewCert" class="btn btn-sm">Odnów certyfikat serwera</button>
+              <button type="button" id="btnOpenCertDir" class="btn btn-sm">Otwórz folder certyfikatów</button>
+            </div>
+          </div>
+
+          <div class="cert-grid">
+            <div class="cert-item">
+              <span class="meta-label">Ważny do</span>
+              <span id="certValidTo" class="mono-val">—</span>
+            </div>
+            <div class="cert-item">
+              <span class="meta-label">Adresy i nazwy SAN</span>
+              <span id="certSan" class="mono-val">—</span>
+            </div>
+            <div class="cert-item full-span">
+              <span class="meta-label">Odcisk Root CA (SHA-256)</span>
+              <span id="certFp" class="mono-val small-mono">—</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- TAB 3: WINDOWS VIRTUAL CAMERA, OBS & DIAGNOSTICS -->
+    <main id="tab-obs" class="view view-single hidden">
+      <div class="settings-grid">
+        <section class="panel-card full-span">
+          <div class="panel-head">
+            <div>
+              <h2>Wirtualna kamera Windows (bez otwierania OBS!)</h2>
+              <p class="panel-sub">Udostępnia obraz z iPhone'a jako osobną kamerę internetową w Discordzie, Zoomie, Chrome, Teams i innych aplikacjach Windows.</p>
+            </div>
+            <span id="vcamTabBadge" class="status-tag">Sprawdzanie...</span>
+          </div>
+
+          <div id="vcamErrorBox" class="inline-warn hidden"></div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Włącz wirtualną kamerę Windows</div>
+              <div class="setting-desc" id="vcamDeviceDesc">Nazwa kamery wykrywana przez aplikacje Windows: <strong id="vcamDeviceName">—</strong></div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleVcamTab" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Nazwa kamery widoczna w Windows / Discordzie / Zoomie</div>
+              <div class="setting-desc">Możesz zmienić nazwę urządzenia w rejestrze Windows (np. na <code>PhoneCam</code>) jednym kliknięciem UAC. Po zmianie uruchom ponownie Discorda/przeglądarkę.</div>
+            </div>
+            <div class="url-copy-row" style="max-width: 340px;">
+              <input type="text" id="vcamRenameInput" value="PhoneCam" maxlength="40" />
+              <button type="button" id="btnRenameVcam" class="btn btn-primary btn-sm">Zmień nazwę (UAC)</button>
+            </div>
+          </div>
+
+          <div id="vcamInstallRow" class="setting-row hidden">
+            <div class="setting-info">
+              <div class="setting-title">Zarejestruj sterownik kamery wirtualnej Windows</div>
+              <div class="setting-desc">Rejestruje podpisany sterownik DirectShow (64-bit i 32-bit) wymagany do wykrywania kamery przez Windows.</div>
+            </div>
+            <button type="button" id="btnInstallVcam" class="btn btn-primary btn-sm">Zarejestruj sterownik (UAC)</button>
+          </div>
+        </section>
+
+        <section class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>Opcjonalnie: OBS Browser Source</h2>
+              <p class="panel-sub">Jeśli chcesz nakładać sceny/filtry w OBS Studio zamiast bezpośredniej kamery Windows.</p>
+            </div>
+            <span id="obsTabBadge" class="status-tag">Oczekuje na OBS</span>
+          </div>
+
+          <div class="field-stack">
+            <span class="meta-label">Adres URL źródła Browser Source w OBS</span>
+            <div class="url-copy-row">
+              <input type="text" id="obsUrlInput" readonly />
+              <button type="button" id="btnCopyObsUrl" class="btn btn-primary btn-sm">Kopiuj URL</button>
+            </div>
+          </div>
+
+          <ol class="steps-list">
+            <li>W OBS Studio dodaj źródło: <strong>Źródła obrazu → + → Przeglądarka (Browser Source)</strong>.</li>
+            <li>Wklej powyższy adres URL, ustaw szerokość <code>1920</code>, wysokość <code>1080</code> i zaznacz <strong>Użyj niestandardowej liczby klatek: 30</strong>.</li>
+            <li>Kliknij <strong>Uruchom kamerę wirtualną (Start Virtual Camera)</strong> w OBS, a następnie wybierz <strong>OBS Virtual Camera</strong> w Discordzie, Zoomie lub Teams.</li>
+          </ol>
+        </section>
+
+        <section class="panel-card">
+          <div class="panel-head">
+            <div>
+              <h2>Dziennik diagnostyczny</h2>
+              <p class="panel-sub">Nie zawiera tokenów sesji, kluczy prywatnych ani danych SDP.</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" id="btnRefreshLogs" class="btn btn-sm">Odśwież</button>
+              <button type="button" id="btnExportLogs" class="btn btn-sm">Eksportuj .txt</button>
+            </div>
+          </div>
+
+          <pre id="logsPre" class="logs-pre">Wczytywanie dziennika...</pre>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="/desktop/app.js"></script>
+</body>
+</html>

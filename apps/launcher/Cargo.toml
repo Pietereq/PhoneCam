@@ -1,0 +1,13 @@
+[package]
+name = "phonecam"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "PhoneCam"
+path = "src/main.rs"
+
+[dependencies]
+phonecam-core = { path = "../../crates/phonecam-core" }
+phonecam-server = { path = "../../crates/phonecam-server" }
+tokio.workspace = true

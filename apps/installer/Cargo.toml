@@ -1,0 +1,8 @@
+[package]
+name = "phonecam-setup"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "PhoneCam-Setup"
+path = "src/main.rs"

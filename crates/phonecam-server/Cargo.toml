@@ -1,0 +1,19 @@
+[package]
+name = "phonecam-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+phonecam-core = { path = "../phonecam-core" }
+phonecam-security = { path = "../phonecam-security" }
+phonecam-signaling = { path = "../phonecam-signaling" }
+tokio.workspace = true
+axum.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+qrcode.workspace = true

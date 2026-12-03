@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>PhoneCam — Kamera iPhone</title>
+  <link rel="stylesheet" href="/phone/styles.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" id="liveDot"></span>
+        <span class="brand-name">PHONECAM</span>
+      </div>
+      <span id="connState" class="pill pill-idle">Rozłączono</span>
+    </header>
+
+    <div id="envAlert" class="alert hidden" role="alert"></div>
+
+    <section class="viewport-card">
+      <div id="viewport" class="viewport">
+        <video id="localVideo" autoplay playsinline muted></video>
+        <div id="idleOverlay" class="idle-overlay">
+          <div class="idle-mark">KAMERA WYŁĄCZONA</div>
+          <p class="idle-copy">
+            Po kliknięciu „Uruchom kamerę” Safari poprosi wyłącznie o dostęp do aparatu.
+            Mikrofon pozostaje wyłączony, a obraz płynie bezpośrednio w sieci LAN (WebRTC).
+          </p>
+        </div>
+
+        <div id="hudTop" class="hud-top">
+          <div class="hud-left">
+            <span id="hudQuality" class="hud-chip">1080p</span>
+            <span id="hudFps" class="hud-chip">30 FPS</span>
+            <span id="hudZoom" class="hud-chip">1.0×</span>
+            <span id="hudAudio" class="hud-chip">AUDIO WYŁ.</span>
+          </div>
+          <button type="button" id="btnFullscreen" class="hud-btn" title="Pełny ekran">Pełny ekran</button>
+        </div>
+
+        <!-- Floating controls visible in Fullscreen viewfinder mode -->
+        <div id="fsBottomHud" class="fs-bottom-hud hidden">
+          <div id="fsZoomRow" class="fs-zoom-row">
+            <div id="fsZoomPresets" class="zoom-presets"></div>
+            <input type="range" id="fsZoomSlider" class="zoom-slider" min="1" max="5" step="0.1" value="1" />
+          </div>
+          <div class="fs-actions">
+            <button type="button" id="fsBtnFlip" class="hud-btn">Przełącz aparat</button>
+            <button type="button" id="fsBtnTorch" class="hud-btn">Latarka</button>
+            <button type="button" id="fsBtnBlackout" class="hud-btn">OLED</button>
+            <button type="button" id="fsBtnExit" class="hud-btn hud-btn-strong">Zamknij</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="telemetry">
+        <div class="tele-item">
+          <span class="tele-label">Rzeczywiste</span>
+          <span id="teleRes" class="tele-val">—</span>
+        </div>
+        <div class="tele-item">
+          <span class="tele-label">Płynność</span>
+          <span id="teleFps" class="tele-val">—</span>
+        </div>
+        <div class="tele-item">
+          <span class="tele-label">Zoom aparatu</span>
+          <span id="teleZoom" class="tele-val">1.0×</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div id="pairRow" class="pair-row">
+        <label for="pairCode" class="field-label">Kod parowania z komputera</label>
+        <input id="pairCode" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="np. 7K4M9P" />
+      </div>
+
+      <div id="zoomBlock" class="control-block">
+        <div class="zoom-header">
+          <span class="field-label">Zoom optyczny / aparatu (pinch lub suwak)</span>
+          <span id="zoomRangeLabel" class="zoom-meta">Uruchom kamerę</span>
+        </div>
+        <div id="zoomPresets" class="zoom-presets"></div>
+        <input type="range" id="zoomSlider" class="zoom-slider" min="1" max="5" step="0.1" value="1" disabled />
+      </div>
+
+      <div class="control-row">
+        <div class="control-block">
+          <span class="field-label">Jakość (cel)</span>
+          <div class="segmented">
+            <button type="button" id="q1080" class="seg active">1080p</button>
+            <button type="button" id="q720" class="seg">720p</button>
+          </div>
+        </div>
+        <div class="control-block">
+          <span class="field-label">Aparat</span>
+          <div class="segmented">
+            <button type="button" id="camRear" class="seg active">Tylny</button>
+            <button type="button" id="camFront" class="seg">Przedni</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="control-block">
+        <span class="field-label">Płynność (FPS)</span>
+        <div class="segmented seg-3">
+          <button type="button" id="fps30" class="seg active">30 FPS</button>
+          <button type="button" id="fps60" class="seg">60 FPS</button>
+          <button type="button" id="fpsMax" class="seg">Odblok. (Max)</button>
+        </div>
+      </div>
+
+      <div class="cta-row cta-3">
+        <button type="button" id="btnFullscreenRow" class="btn btn-sub">Pełny ekran</button>
+        <button type="button" id="btnTorch" class="btn btn-sub" disabled>Latarka: WYŁ.</button>
+        <button type="button" id="btnBlackout" class="btn btn-sub">OLED</button>
+      </div>
+
+      <div class="cta-row">
+        <button type="button" id="btnStart" class="btn btn-primary">Uruchom kamerę</button>
+        <button type="button" id="btnStop" class="btn btn-danger" disabled>Zatrzymaj kamerę</button>
+      </div>
+    </section>
+
+    <div id="warnAlert" class="alert alert-warn hidden" aria-live="polite"></div>
+
+    <details class="diag">
+      <summary>Diagnostyka połączenia, obiektywu i getSettings()</summary>
+      <pre id="diagText">Oczekiwanie na uruchomienie...</pre>
+    </details>
+
+    <div id="blackoutOverlay" class="blackout-overlay hidden">
+      <div class="blackout-hint">PHONECAM AKTYWNY · DOTKNIJ DWUKROTNIE ABY WYBUDZIĆ EKRAN</div>
+    </div>
+  </main>
+
+  <script type="module" src="/phone/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,183 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoQuality {
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "720p")]
+    P720,
+}
+
+impl Default for VideoQuality {
+    fn default() -> Self {
+        Self::P1080
+    }
+}
+
+impl VideoQuality {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CameraFacing {
+    #[serde(rename = "environment")]
+    Rear,
+    #[serde(rename = "user")]
+    Front,
+}
+
+impl Default for CameraFacing {
+    fn default() -> Self {
+        Self::Rear
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FpsMode {
+    #[serde(rename = "30")]
+    Fps30,
+    #[serde(rename = "60")]
+    Fps60,
+    #[serde(rename = "unlocked")]
+    Unlocked,
+}
+
+impl Default for FpsMode {
+    fn default() -> Self {
+        Self::Fps30
+    }
+}
+
+impl FpsMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Fps30 => "30",
+            Self::Fps60 => "60",
+            Self::Unlocked => "unlocked",
+        }
+    }
+
+    pub fn target_vcam_fps(&self) -> u32 {
+        match self {
+            Self::Fps30 => 30,
+            Self::Fps60 | Self::Unlocked => 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StudioEffects {
+    pub mirror: bool,
+    pub rotation: u16, // 0, 90, 180, 270
+    pub zoom: f32,     // 1.0 .. 3.0
+    pub fill_crop: bool,
+    pub brightness: i16, // 50 .. 160 (%)
+    pub contrast: i16,   // 50 .. 160 (%)
+    pub saturation: i16, // 0 .. 180 (%)
+    pub warmth: i16,     // -30 .. 30
+    pub preset: String,  // "natural" | "crisp" | "cinematic" | "noir" | "night"
+    pub privacy_mode: bool,
+    pub freeze_frame: bool,
+}
+
+impl Default for StudioEffects {
+    fn default() -> Self {
+        Self {
+            mirror: false,
+            rotation: 0,
+            zoom: 1.0,
+            fill_crop: true,
+            brightness: 100,
+            contrast: 100,
+            saturation: 100,
+            warmth: 0,
+            preset: "natural".to_string(),
+            privacy_mode: false,
+            freeze_frame: false,
+        }
+    }
+}
+
+/// Non-secret user preferences persisted locally (never stores tokens, SDP, or private keys).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub https_port: u16,
+    pub setup_http_port: u16,
+    pub preferred_ip: Option<String>,
+    pub default_quality: VideoQuality,
+    pub default_fps: FpsMode,
+    pub default_facing: CameraFacing,
+    pub auto_start_server: bool,
+    pub pause_desktop_preview_when_obs_active: bool,
+    pub virtual_camera_enabled: bool,
+    pub theme: String,
+    pub effects: StudioEffects,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            https_port: 8443,
+            setup_http_port: 8080,
+            preferred_ip: None,
+            default_quality: VideoQuality::P1080,
+            default_fps: FpsMode::Fps30,
+            default_facing: CameraFacing::Rear,
+            auto_start_server: true,
+            pause_desktop_preview_when_obs_active: false,
+            virtual_camera_enabled: true,
+            theme: "graphite".to_string(),
+            effects: StudioEffects::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn data_dir() -> PathBuf {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return PathBuf::from(appdata).join("PhoneCam");
+        }
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(".phonecam-data")
+    }
+
+    pub fn config_path() -> PathBuf {
+        Self::data_dir().join("config.json")
+    }
+
+    pub fn certs_dir() -> PathBuf {
+        Self::data_dir().join("certs")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::config_path();
+        Self::load_from(&path)
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        match fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self) -> Result<(), std::io::Error> {
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let body = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        fs::write(path, body)
+    }
+}

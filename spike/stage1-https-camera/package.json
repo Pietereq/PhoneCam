@@ -1,0 +1,13 @@
+{
+  "name": "phonecam-stage1-spike",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "certs": "powershell -File ./generate-certs.ps1",
+    "start": "node ./server.mjs"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

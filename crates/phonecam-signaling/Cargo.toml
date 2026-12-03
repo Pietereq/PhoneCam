@@ -1,0 +1,12 @@
+[package]
+name = "phonecam-signaling"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+phonecam-core = { path = "../phonecam-core" }
+phonecam-security = { path = "../phonecam-security" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+time.workspace = true
