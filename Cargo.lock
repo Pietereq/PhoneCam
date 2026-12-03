@@ -868,7 +868,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phonecam"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "phonecam-core",
  "phonecam-server",
@@ -877,16 +877,18 @@ dependencies = [
 
 [[package]]
 name = "phonecam-core"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "time",
 ]
 
 [[package]]
 name = "phonecam-security"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "base64",
  "hex",
@@ -905,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "phonecam-server"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "hyper",
@@ -924,11 +926,11 @@ dependencies = [
 
 [[package]]
 name = "phonecam-setup"
-version = "0.3.0"
+version = "1.0.0"
 
 [[package]]
 name = "phonecam-signaling"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "phonecam-core",
  "phonecam-security",

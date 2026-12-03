@@ -10,11 +10,12 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as HyperAutoBuilder;
 use hyper_util::service::TowerToHyperService;
 use phonecam_core::{
-    AppConfig, CameraFacing, FpsMode, LogRing, StudioEffects, SystemNetworkSnapshot, UpdateStatus,
-    VideoQuality, VirtualCameraInfo, VirtualCameraWriter, apply_firewall_rule, check_github_update,
-    download_and_launch_installer, inspect_virtual_camera_driver, inspect_windows_network,
-    open_url_in_browser, open_windows_ethernet_settings, quick_fix_private_and_firewall,
-    register_virtual_camera_driver, rename_virtual_camera_device, set_network_profile_category,
+    AppConfig, CameraFacing, FpsMode, LogRing, SavedFxPreset, StudioEffects, SystemNetworkSnapshot,
+    UpdateStatus, VideoQuality, VirtualCameraInfo, VirtualCameraWriter, apply_firewall_rule,
+    check_github_update, download_and_launch_installer, inspect_virtual_camera_driver,
+    inspect_windows_network, is_windows_startup_enabled, open_url_in_browser,
+    open_windows_ethernet_settings, quick_fix_private_and_firewall, register_virtual_camera_driver,
+    rename_virtual_camera_device, set_network_profile_category, set_windows_startup,
 };
 use phonecam_security::{
     CertificateBundle, CertificateMetadata, ensure_certificates, load_rustls_config,
@@ -81,6 +82,7 @@ pub struct PhoneCamRuntime {
     lan_handle: Arc<Mutex<Option<LanServerHandle>>>,
     vcam: Arc<std::sync::Mutex<VcamRuntime>>,
     update_status: Arc<RwLock<UpdateStatus>>,
+    quit_tx: watch::Sender<bool>,
 }
 
 fn generate_qr_svg(content: &str) -> String {
@@ -99,8 +101,9 @@ fn generate_qr_svg(content: &str) -> String {
 impl PhoneCamRuntime {
     pub fn bootstrap() -> Result<Self, String> {
         let logs = LogRing::new();
-        let config = AppConfig::load();
-        logs.info("core", "Wczytano konfigurację PhoneCam.");
+        let mut config = AppConfig::load();
+        config.launch_at_startup = is_windows_startup_enabled();
+        logs.info("core", "Wczytano konfigurację PhoneCam v1.0.0.");
 
         let network = inspect_windows_network(config.https_port, config.setup_http_port);
         let lan_ips: Vec<String> = network.interfaces.iter().map(|i| i.ip.clone()).collect();
@@ -133,6 +136,8 @@ impl PhoneCamRuntime {
             },
         );
 
+        let (quit_tx, _quit_rx) = watch::channel(false);
+
         Ok(Self {
             config: Arc::new(RwLock::new(config)),
             network: Arc::new(RwLock::new(network)),
@@ -148,7 +153,26 @@ impl PhoneCamRuntime {
                 last_error: None,
             })),
             update_status: Arc::new(RwLock::new(UpdateStatus::default())),
+            quit_tx,
         })
+    }
+
+    pub fn subscribe_quit(&self) -> watch::Receiver<bool> {
+        self.quit_tx.subscribe()
+    }
+
+    pub fn request_quit(&self) {
+        let _ = self.quit_tx.send(true);
+    }
+
+    pub async fn toggle_privacy_from_tray(&self) {
+        let updated = {
+            let mut cfg = self.config.write().await;
+            cfg.effects.privacy_mode = !cfg.effects.privacy_mode;
+            let _ = cfg.save();
+            cfg.effects.clone()
+        };
+        self.hub.set_effects(updated).await;
     }
 
     pub fn spawn_background_update_check(&self) {
@@ -557,6 +581,9 @@ impl PhoneCamRuntime {
             .route("/api/camera/fps", post(api_fps_handler))
             .route("/api/camera/torch", post(api_torch_handler))
             .route("/api/camera/effects", post(api_effects_handler))
+            .route("/api/presets/save", post(api_preset_save_handler))
+            .route("/api/presets/delete", post(api_preset_delete_handler))
+            .route("/api/app/quit", post(api_app_quit_handler))
             .route("/api/camera/facing", post(api_facing_handler))
             .route("/api/camera/disconnect", post(api_disconnect_handler))
             .route("/api/vcam/toggle", post(api_vcam_toggle_handler))
@@ -1043,14 +1070,26 @@ struct ConfigPatch {
     preferred_ip: Option<String>,
     auto_start_server: Option<bool>,
     pause_desktop_preview_when_obs_active: Option<bool>,
+    minimize_to_tray: Option<bool>,
+    launch_at_startup: Option<bool>,
+    onboarding_completed: Option<bool>,
+    language: Option<String>,
     theme: Option<String>,
 }
 
 async fn api_config_handler(
     State(rt): State<PhoneCamRuntime>,
     Json(patch): Json<ConfigPatch>,
-) -> impl IntoResponse {
+) -> Response {
     let mut ip_changed = false;
+    if let Some(startup) = patch.launch_at_startup {
+        let res = tokio::task::spawn_blocking(move || set_windows_startup(startup))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = res {
+            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response();
+        }
+    }
     {
         let mut cfg = rt.config.write().await;
         if let Some(ip) = patch.preferred_ip {
@@ -1063,6 +1102,20 @@ async fn api_config_handler(
         if let Some(v) = patch.pause_desktop_preview_when_obs_active {
             cfg.pause_desktop_preview_when_obs_active = v;
         }
+        if let Some(v) = patch.minimize_to_tray {
+            cfg.minimize_to_tray = v;
+        }
+        if let Some(v) = patch.launch_at_startup {
+            cfg.launch_at_startup = v;
+        }
+        if let Some(v) = patch.onboarding_completed {
+            cfg.onboarding_completed = v;
+        }
+        if let Some(lang) = patch.language {
+            if matches!(lang.as_str(), "pl" | "en") {
+                cfg.language = lang;
+            }
+        }
         if let Some(t) = patch.theme {
             if matches!(t.as_str(), "graphite" | "oled" | "daylight" | "nord" | "amber") {
                 cfg.theme = t;
@@ -1074,6 +1127,54 @@ async fn api_config_handler(
         rt.stop_lan_servers().await;
         let _ = rt.start_lan_servers().await;
     }
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct SavePresetReq {
+    name: String,
+    effects: StudioEffects,
+}
+
+async fn api_preset_save_handler(
+    State(rt): State<PhoneCamRuntime>,
+    Json(req): Json<SavePresetReq>,
+) -> impl IntoResponse {
+    let clean_name: String = req.name.trim().chars().take(28).collect();
+    if !clean_name.is_empty() {
+        let mut cfg = rt.config.write().await;
+        if let Some(existing) = cfg.saved_presets.iter_mut().find(|p| p.name.eq_ignore_ascii_case(&clean_name)) {
+            existing.effects = req.effects;
+        } else {
+            cfg.saved_presets.push(SavedFxPreset {
+                name: clean_name,
+                effects: req.effects,
+            });
+        }
+        let _ = cfg.save();
+    }
+    Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct DeletePresetReq {
+    name: String,
+}
+
+async fn api_preset_delete_handler(
+    State(rt): State<PhoneCamRuntime>,
+    Json(req): Json<DeletePresetReq>,
+) -> impl IntoResponse {
+    let mut cfg = rt.config.write().await;
+    cfg.saved_presets
+        .retain(|p| !p.name.eq_ignore_ascii_case(req.name.trim()));
+    let _ = cfg.save();
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_app_quit_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {
+    rt.logs.info("core", "Zamykanie PhoneCam na żądanie użytkownika.");
+    rt.request_quit();
     Json(serde_json::json!({ "ok": true }))
 }
 
@@ -1141,21 +1242,16 @@ async fn api_update_check_handler(State(rt): State<PhoneCamRuntime>) -> impl Int
 }
 
 async fn api_update_install_handler(State(rt): State<PhoneCamRuntime>) -> Response {
-    let url = rt.update_status.read().await.installer_download_url.clone();
-    let Some(dl_url) = url else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Brak pliku instalatora w najnowszym wydaniu GitHub." })),
-        )
-            .into_response();
-    };
-    let res = tokio::task::spawn_blocking(move || download_and_launch_installer(&dl_url))
+    let status = rt.update_status.read().await.clone();
+    let res = tokio::task::spawn_blocking(move || download_and_launch_installer(&status))
         .await
         .unwrap_or_else(|e| Err(format!("Błąd zadania: {e}")));
     match res {
         Ok(path) => {
-            rt.logs
-                .info("updater", format!("Pobrano i uruchomiono instalator aktualizacji: {path}"));
+            rt.logs.info(
+                "updater",
+                format!("Zweryfikowano SHA-256 i uruchomiono instalator aktualizacji: {path}"),
+            );
             Json(serde_json::json!({ "ok": true, "path": path })).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),

@@ -18,34 +18,39 @@
             <circle cx="18" cy="8" r="1.2" fill="#e5484d"/>
           </svg>
           <span class="brand-title">PhoneCam</span>
-          <span class="version-tag" id="appVersionTag">v0.3.0</span>
+          <span class="version-tag" id="appVersionTag">v1.0.0</span>
         </div>
 
         <nav class="tabs" role="tablist">
-          <button type="button" class="tab active" data-tab="monitor" role="tab">Podgląd</button>
+          <button type="button" class="tab active" data-tab="monitor" data-i18n="tab_monitor" role="tab">Podgląd</button>
           <button type="button" class="tab" data-tab="network" role="tab">
-            Sieć i Firewall
+            <span data-i18n="tab_network">Sieć i Firewall</span>
             <span id="networkAlertDot" class="tab-dot hidden"></span>
           </button>
-          <button type="button" class="tab" data-tab="obs" role="tab">Kamera Win i OBS</button>
+          <button type="button" class="tab" data-tab="obs" data-i18n="tab_obs" role="tab">Kamera Win i OBS</button>
         </nav>
       </div>
 
       <div class="topbar-right">
+        <div class="mini-seg" role="group" aria-label="Language">
+          <button type="button" id="langPl" class="mini-seg-btn active">PL</button>
+          <button type="button" id="langEn" class="mini-seg-btn">EN</button>
+        </div>
         <div class="theme-picker" role="group" aria-label="Motyw aplikacji">
           <select id="themeSelect" class="select select-compact" title="Motyw wyglądu">
-            <option value="graphite">Motyw: Studio Graphite</option>
-            <option value="oled">Motyw: OLED Obsidian</option>
-            <option value="daylight">Motyw: Swiss Daylight</option>
-            <option value="nord">Motyw: Arctic Slate</option>
-            <option value="amber">Motyw: Analog Console</option>
+            <option value="graphite">Studio Graphite</option>
+            <option value="oled">OLED Obsidian</option>
+            <option value="daylight">Swiss Daylight</option>
+            <option value="nord">Arctic Slate</option>
+            <option value="amber">Analog Console</option>
           </select>
         </div>
         <div class="server-pill" id="serverPill">
           <span class="dot" id="serverDot"></span>
           <span id="serverLabel">Uruchamianie...</span>
         </div>
-        <button type="button" id="btnCheckUpdate" class="btn btn-sm" title="Sprawdź aktualizacje na GitHub">Aktualizacje</button>
+        <button type="button" id="btnOpenWizard" class="btn btn-sm" data-i18n="btn_wizard">Kreator</button>
+        <button type="button" id="btnCheckUpdate" class="btn btn-sm" data-i18n="btn_updates">Aktualizacje</button>
         <button type="button" id="btnToggleServer" class="btn btn-sm">Zatrzymaj serwer</button>
       </div>
     </header>
@@ -185,21 +190,37 @@
 
           <div class="sliders-grid">
             <label class="slider-field">
-              <div class="slider-head"><span>Jasność</span><span id="valBrightness" class="mono-mini">100%</span></div>
+              <div class="slider-head"><span data-i18n="lbl_pan_x">Kadr Poziom (Pan X)</span><span id="valPanX" class="mono-mini">0%</span></div>
+              <input type="range" id="rngPanX" min="-50" max="50" step="2" value="0" />
+            </label>
+            <label class="slider-field">
+              <div class="slider-head"><span data-i18n="lbl_pan_y">Kadr Pion (Pan Y)</span><span id="valPanY" class="mono-mini">0%</span></div>
+              <input type="range" id="rngPanY" min="-50" max="50" step="2" value="0" />
+            </label>
+            <label class="slider-field">
+              <div class="slider-head"><span data-i18n="lbl_brightness">Jasność</span><span id="valBrightness" class="mono-mini">100%</span></div>
               <input type="range" id="rngBrightness" min="50" max="160" step="2" value="100" />
             </label>
             <label class="slider-field">
-              <div class="slider-head"><span>Kontrast</span><span id="valContrast" class="mono-mini">100%</span></div>
+              <div class="slider-head"><span data-i18n="lbl_contrast">Kontrast</span><span id="valContrast" class="mono-mini">100%</span></div>
               <input type="range" id="rngContrast" min="50" max="160" step="2" value="100" />
             </label>
             <label class="slider-field">
-              <div class="slider-head"><span>Nasycenie</span><span id="valSaturation" class="mono-mini">100%</span></div>
+              <div class="slider-head"><span data-i18n="lbl_saturation">Nasycenie</span><span id="valSaturation" class="mono-mini">100%</span></div>
               <input type="range" id="rngSaturation" min="0" max="180" step="2" value="100" />
             </label>
             <label class="slider-field">
-              <div class="slider-head"><span>Temperatura</span><span id="valWarmth" class="mono-mini">0</span></div>
+              <div class="slider-head"><span data-i18n="lbl_warmth">Temperatura</span><span id="valWarmth" class="mono-mini">0</span></div>
               <input type="range" id="rngWarmth" min="-30" max="30" step="2" value="0" />
             </label>
+          </div>
+
+          <div class="custom-presets-bar">
+            <div class="custom-presets-save">
+              <input type="text" id="presetNameInput" maxlength="28" placeholder="Nazwa własnego presetu (np. Dzień / Noc)" />
+              <button type="button" id="btnSavePreset" class="btn btn-sm" data-i18n="btn_save_preset">Zapisz preset</button>
+            </div>
+            <div id="savedPresetsList" class="saved-presets-list"></div>
           </div>
         </section>
       </section>
@@ -349,13 +370,43 @@
 
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-title">Wstrzymaj podgląd w oknie, gdy OBS jest aktywny</div>
+              <div class="setting-title" data-i18n="set_pause_obs">Wstrzymaj podgląd w oknie, gdy OBS jest aktywny</div>
               <div class="setting-desc">Ogranicza obciążenie i nagrzewanie iPhone'a podczas długich transmisji w OBS.</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="togglePauseOnObs" />
               <span class="slider"></span>
             </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="set_tray">Minimalizuj do zasobnika (System Tray) przy zamknięciu okna</div>
+              <div class="setting-desc">Zamknięcie okna „X” utrzymuje kamerę i serwer w tle obok zegara Windows.</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleMinimizeTray" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="set_startup">Uruchamiaj PhoneCam automatycznie z Windows</div>
+              <div class="setting-desc">Startuje cicho w zasobniku systemowym przy logowaniu do Windows (bez UAC).</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggleStartup" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title" data-i18n="set_quit">Zamknij całkowicie aplikację i proces w tle</div>
+              <div class="setting-desc">Zatrzymuje serwer HTTPS, zamyka kamerę wirtualną i usuwa ikonę z zasobnika.</div>
+            </div>
+            <button type="button" id="btnQuitApp" class="btn btn-danger btn-sm" data-i18n="btn_quit">Zakończ PhoneCam</button>
           </div>
         </section>
 
@@ -474,6 +525,61 @@
         </section>
       </div>
     </main>
+  </div>
+
+  <!-- 3-STEP ONBOARDING WIZARD -->
+  <div id="wizardModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="panel-head">
+        <div>
+          <h2 data-i18n="wiz_title">Kreator pierwszego uruchomienia PhoneCam v1.0</h2>
+          <p class="panel-sub" data-i18n="wiz_sub">3 szybkie kroki, aby uruchomić bezprzewodową kamerę iPhone w Windows 11.</p>
+        </div>
+        <button type="button" id="btnCloseWizard" class="btn btn-sm">✕</button>
+      </div>
+
+      <div class="wiz-steps">
+        <div class="wiz-step">
+          <div class="wiz-num">1</div>
+          <div class="wiz-body">
+            <strong data-i18n="wiz_s1_title">Sieć lokalna i zapora Windows</strong>
+            <p id="wizNetStatus" class="panel-sub">Sprawdzanie profilu sieci i zapory...</p>
+            <div class="quick-actions-row" style="margin-top:8px;">
+              <button type="button" id="wizBtnFixNet" class="btn btn-primary btn-sm" data-i18n="wiz_s1_btn">Napraw sieć i zaporę (UAC)</button>
+              <button type="button" id="wizBtnWinNet" class="btn btn-sm" data-i18n="wiz_s1_open">Otwórz Ustawienia sieci</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="wiz-step">
+          <div class="wiz-num">2</div>
+          <div class="wiz-body">
+            <strong data-i18n="wiz_s2_title">Jednorazowy certyfikat HTTPS na iPhonie</strong>
+            <p class="panel-sub" data-i18n="wiz_s2_desc">Zeskanuj QR aparatem iPhone'a, zainstaluj profil .mobileconfig, a następnie włącz zaufanie w: Ustawienia → Ogólne → To urządzenie → Zaufanie certyfikatom.</p>
+            <div class="wiz-qr-row">
+              <div id="wizCaQr" class="qr-svg qr-mini"></div>
+              <code id="wizCaUrl" class="mono-val"></code>
+            </div>
+          </div>
+        </div>
+
+        <div class="wiz-step">
+          <div class="wiz-num">3</div>
+          <div class="wiz-body">
+            <strong data-i18n="wiz_s3_title">Połącz kamerę iPhone i używaj w Discordzie / Zoomie</strong>
+            <p class="panel-sub" data-i18n="wiz_s3_desc">Zeskanuj kod QR poniżej w Safari, kliknij „Uruchom kamerę” i wybierz kamerę PhoneCam w swojej aplikacji.</p>
+            <div class="wiz-qr-row">
+              <div id="wizPairQr" class="qr-svg qr-mini"></div>
+              <code id="wizPairUrl" class="mono-val"></code>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" id="btnFinishWizard" class="btn btn-primary" data-i18n="wiz_done">Gotowe — przejdź do aplikacji</button>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="/desktop/app.js"></script>

@@ -77,8 +77,10 @@ impl FpsMode {
 pub struct StudioEffects {
     pub mirror: bool,
     pub rotation: u16, // 0, 90, 180, 270
-    pub zoom: f32,     // 1.0 .. 3.0
+    pub zoom: f32,     // kept for backwards compatibility (hardware zoom lives on iPhone)
     pub fill_crop: bool,
+    pub pan_x: i16,      // -50 .. 50 (%)
+    pub pan_y: i16,      // -50 .. 50 (%)
     pub brightness: i16, // 50 .. 160 (%)
     pub contrast: i16,   // 50 .. 160 (%)
     pub saturation: i16, // 0 .. 180 (%)
@@ -95,6 +97,8 @@ impl Default for StudioEffects {
             rotation: 0,
             zoom: 1.0,
             fill_crop: true,
+            pan_x: 0,
+            pan_y: 0,
             brightness: 100,
             contrast: 100,
             saturation: 100,
@@ -104,6 +108,12 @@ impl Default for StudioEffects {
             freeze_frame: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedFxPreset {
+    pub name: String,
+    pub effects: StudioEffects,
 }
 
 /// Non-secret user preferences persisted locally (never stores tokens, SDP, or private keys).
@@ -119,8 +129,13 @@ pub struct AppConfig {
     pub auto_start_server: bool,
     pub pause_desktop_preview_when_obs_active: bool,
     pub virtual_camera_enabled: bool,
+    pub minimize_to_tray: bool,
+    pub launch_at_startup: bool,
+    pub onboarding_completed: bool,
+    pub language: String,
     pub theme: String,
     pub effects: StudioEffects,
+    pub saved_presets: Vec<SavedFxPreset>,
 }
 
 impl Default for AppConfig {
@@ -135,8 +150,13 @@ impl Default for AppConfig {
             auto_start_server: true,
             pause_desktop_preview_when_obs_active: false,
             virtual_camera_enabled: true,
+            minimize_to_tray: true,
+            launch_at_startup: false,
+            onboarding_completed: false,
+            language: "pl".to_string(),
             theme: "graphite".to_string(),
             effects: StudioEffects::default(),
+            saved_presets: Vec::new(),
         }
     }
 }

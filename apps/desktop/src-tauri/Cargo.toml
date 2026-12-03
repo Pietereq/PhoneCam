@@ -1,6 +1,6 @@
 [package]
 name = "phonecam-tauri"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2024"
 description = "PhoneCam Tauri 2 native shell (requires MSVC Build Tools — run scripts/setup-msvc-tauri.ps1)"
 

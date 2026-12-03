@@ -7,6 +7,8 @@ let localEffects = {
   rotation: 0,
   zoom: 1.0,
   fill_crop: true,
+  pan_x: 0,
+  pan_y: 0,
   brightness: 100,
   contrast: 100,
   saturation: 100,
@@ -17,7 +19,82 @@ let localEffects = {
 };
 let effectsHydrated = false;
 let themeHydrated = false;
+let langHydrated = false;
+let wizardPrompted = false;
+let currentLang = 'pl';
 let effectsSaveTimer = null;
+
+const I18N = {
+  pl: {
+    tab_monitor: 'Podgląd',
+    tab_network: 'Sieć i Firewall',
+    tab_obs: 'Kamera Win i OBS',
+    btn_wizard: 'Kreator',
+    btn_updates: 'Aktualizacje',
+    lbl_pan_x: 'Kadr Poziom (Pan X)',
+    lbl_pan_y: 'Kadr Pion (Pan Y)',
+    lbl_brightness: 'Jasność',
+    lbl_contrast: 'Kontrast',
+    lbl_saturation: 'Nasycenie',
+    lbl_warmth: 'Temperatura',
+    btn_save_preset: 'Zapisz preset',
+    set_pause_obs: 'Wstrzymaj podgląd w oknie, gdy OBS jest aktywny',
+    set_tray: 'Minimalizuj do zasobnika (System Tray) przy zamknięciu okna',
+    set_startup: 'Uruchamiaj PhoneCam automatycznie z Windows',
+    set_quit: 'Zamknij całkowicie aplikację i proces w tle',
+    btn_quit: 'Zakończ PhoneCam',
+    wiz_title: 'Kreator pierwszego uruchomienia PhoneCam v1.0',
+    wiz_sub: '3 szybkie kroki, aby uruchomić bezprzewodową kamerę iPhone w Windows 11.',
+    wiz_s1_title: 'Sieć lokalna i zapora Windows',
+    wiz_s1_btn: 'Napraw sieć i zaporę (UAC)',
+    wiz_s1_open: 'Otwórz Ustawienia sieci',
+    wiz_s2_title: 'Jednorazowy certyfikat HTTPS na iPhonie',
+    wiz_s2_desc: "Zeskanuj QR aparatem iPhone'a, zainstaluj profil .mobileconfig, a następnie włącz zaufanie w: Ustawienia → Ogólne → To urządzenie → Zaufanie certyfikatom.",
+    wiz_s3_title: 'Połącz kamerę iPhone i używaj w Discordzie / Zoomie',
+    wiz_s3_desc: 'Zeskanuj kod QR poniżej w Safari, kliknij „Uruchom kamerę” i wybierz kamerę PhoneCam w swojej aplikacji.',
+    wiz_done: 'Gotowe — przejdź do aplikacji',
+  },
+  en: {
+    tab_monitor: 'Monitor',
+    tab_network: 'Network & Firewall',
+    tab_obs: 'Win Cam & OBS',
+    btn_wizard: 'Setup Wizard',
+    btn_updates: 'Updates',
+    lbl_pan_x: 'Frame Pan X',
+    lbl_pan_y: 'Frame Pan Y',
+    lbl_brightness: 'Brightness',
+    lbl_contrast: 'Contrast',
+    lbl_saturation: 'Saturation',
+    lbl_warmth: 'Warmth',
+    btn_save_preset: 'Save Preset',
+    set_pause_obs: 'Pause window preview when OBS is active',
+    set_tray: 'Minimize to System Tray when closing window',
+    set_startup: 'Launch PhoneCam automatically with Windows',
+    set_quit: 'Quit PhoneCam completely (stop background server)',
+    btn_quit: 'Quit PhoneCam',
+    wiz_title: 'PhoneCam v1.0 First-Run Setup Wizard',
+    wiz_sub: '3 quick steps to start your wireless iPhone camera on Windows 11.',
+    wiz_s1_title: 'Local Network & Windows Firewall',
+    wiz_s1_btn: 'Fix Network & Firewall (UAC)',
+    wiz_s1_open: 'Open Windows Network Settings',
+    wiz_s2_title: 'One-Time HTTPS CA Certificate on iPhone',
+    wiz_s2_desc: 'Scan this QR with iPhone Camera, install the .mobileconfig profile, then enable full trust in: Settings → General → About → Certificate Trust Settings.',
+    wiz_s3_title: 'Connect iPhone Camera & Use in Discord / Zoom',
+    wiz_s3_desc: 'Scan the QR below in Safari, tap Start Camera, and select PhoneCam in your desktop app.',
+    wiz_done: 'Done — Open PhoneCam',
+  },
+};
+
+function applyLanguage(lang) {
+  currentLang = lang === 'en' ? 'en' : 'pl';
+  $('langPl').classList.toggle('active', currentLang === 'pl');
+  $('langEn').classList.toggle('active', currentLang === 'en');
+  const dict = I18N[currentLang];
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    const k = el.getAttribute('data-i18n');
+    if (dict[k]) el.textContent = dict[k];
+  }
+}
 
 function applyTheme(themeName) {
   const valid = ['graphite', 'oled', 'daylight', 'nord', 'amber'];
@@ -144,8 +221,9 @@ function renderTelemetry() {
   const w = receiverTelemetry.width || pStats?.width || 0;
   const h = receiverTelemetry.height || pStats?.height || 0;
   const fps = receiverTelemetry.fps || pStats?.fps || 0;
+  const dropped = receiverTelemetry.framesDropped || 0;
   $('mRes').textContent = w && h ? `${w}×${h}` : 'Negocjacja...';
-  $('mFps').textContent = fps ? `${Number(fps).toFixed(1)} FPS` : '—';
+  $('mFps').textContent = fps ? `${Number(fps).toFixed(1)} FPS${dropped > 0 ? ` (${dropped} drop)` : ''}` : '—';
   $('mBitrate').textContent =
     receiverTelemetry.bitrateMbps > 0 ? `${receiverTelemetry.bitrateMbps.toFixed(2)} Mbps` : '—';
   $('mTransport').textContent =
@@ -284,6 +362,17 @@ function renderNetworkSection() {
 
   $('toggleAutoStart').checked = Boolean(state.config.auto_start_server);
   $('togglePauseOnObs').checked = Boolean(state.config.pause_desktop_preview_when_obs_active);
+  $('toggleMinimizeTray').checked = Boolean(state.config.minimize_to_tray);
+  $('toggleStartup').checked = Boolean(state.config.launch_at_startup);
+
+  // Sync wizard modal status & QR codes
+  $('wizNetStatus').textContent = hasWarnings
+    ? net.warnings.join(' ')
+    : (currentLang === 'en' ? 'Network & Firewall are ready!' : 'Sieć prywatna i reguła zapory są gotowe!');
+  $('wizCaQr').innerHTML = state.qr.ca_svg;
+  $('wizCaUrl').textContent = state.urls.ca_setup_ip_url;
+  $('wizPairQr').innerHTML = state.qr.pair_svg;
+  $('wizPairUrl').textContent = state.urls.phone_ip_url;
 
   // Cert details
   $('certValidTo').textContent = state.certificate.valid_to;
@@ -347,6 +436,17 @@ function renderState() {
     applyTheme(state.config.theme);
     themeHydrated = true;
   }
+  if (!langHydrated && state.config.language) {
+    applyLanguage(state.config.language);
+    langHydrated = true;
+  }
+  if (!wizardPrompted) {
+    wizardPrompted = true;
+    if (!state.config.onboarding_completed && (state.network.warnings?.length > 0)) {
+      $('wizardModal').classList.remove('hidden');
+    }
+  }
+  renderSavedPresets();
 
   const torchBtn = $('btnTorchPc');
   torchBtn.disabled = !sig.phone_connected || reportedFacing === 'user';
@@ -439,6 +539,10 @@ function renderEffectsUi() {
     btn.classList.toggle('active', btn.dataset.preset === localEffects.preset);
   }
 
+  $('rngPanX').value = String(localEffects.pan_x ?? 0);
+  $('valPanX').textContent = `${localEffects.pan_x ?? 0}%`;
+  $('rngPanY').value = String(localEffects.pan_y ?? 0);
+  $('valPanY').textContent = `${localEffects.pan_y ?? 0}%`;
   $('rngBrightness').value = String(localEffects.brightness ?? 100);
   $('valBrightness').textContent = `${localEffects.brightness ?? 100}%`;
   $('rngContrast').value = String(localEffects.contrast ?? 100);
@@ -447,6 +551,36 @@ function renderEffectsUi() {
   $('valSaturation').textContent = `${localEffects.saturation ?? 100}%`;
   $('rngWarmth').value = String(localEffects.warmth ?? 0);
   $('valWarmth').textContent = String(localEffects.warmth ?? 0);
+}
+
+function renderSavedPresets() {
+  const host = $('savedPresetsList');
+  if (!host || !state) return;
+  const presets = state.config.saved_presets || [];
+  host.innerHTML = '';
+  for (const p of presets) {
+    const chip = document.createElement('span');
+    chip.className = 'saved-chip';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.textContent = p.name;
+    applyBtn.addEventListener('click', () => {
+      localEffects = { ...localEffects, ...p.effects };
+      pushEffects(true);
+      showToast(`Załadowano preset „${p.name}”.`);
+    });
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.textContent = '×';
+    delBtn.title = 'Usuń preset';
+    delBtn.addEventListener('click', async () => {
+      await api('/api/presets/delete', { method: 'POST', body: JSON.stringify({ name: p.name }) });
+      await refreshState(false);
+    });
+    chip.appendChild(applyBtn);
+    chip.appendChild(delBtn);
+    host.appendChild(chip);
+  }
 }
 
 function pushEffects(immediate = false) {
@@ -611,6 +745,8 @@ function wireEvents() {
       rotation: 0,
       zoom: 1.0,
       fill_crop: true,
+      pan_x: 0,
+      pan_y: 0,
       brightness: 100,
       contrast: 100,
       saturation: 100,
@@ -621,6 +757,67 @@ function wireEvents() {
     };
     pushEffects(true);
     showToast('Zresetowano ustawienia kadru i kolorów.');
+  });
+
+  $('btnSavePreset').addEventListener('click', async () => {
+    const name = $('presetNameInput').value.trim();
+    if (!name) {
+      showToast('Wpisz nazwę presetu przed zapisaniem.');
+      return;
+    }
+    await api('/api/presets/save', {
+      method: 'POST',
+      body: JSON.stringify({ name, effects: localEffects }),
+    });
+    $('presetNameInput').value = '';
+    await refreshState(false);
+    showToast(`Zapisano preset „${name}”.`);
+  });
+
+  $('langPl').addEventListener('click', async () => {
+    applyLanguage('pl');
+    await api('/api/config', { method: 'POST', body: JSON.stringify({ language: 'pl' }) });
+  });
+  $('langEn').addEventListener('click', async () => {
+    applyLanguage('en');
+    await api('/api/config', { method: 'POST', body: JSON.stringify({ language: 'en' }) });
+  });
+
+  $('btnOpenWizard').addEventListener('click', () => $('wizardModal').classList.remove('hidden'));
+  const closeWizard = async () => {
+    $('wizardModal').classList.add('hidden');
+    await api('/api/config', { method: 'POST', body: JSON.stringify({ onboarding_completed: true }) });
+  };
+  $('btnCloseWizard').addEventListener('click', closeWizard);
+  $('btnFinishWizard').addEventListener('click', closeWizard);
+  $('wizBtnFixNet').addEventListener('click', () => $('btnQuickFixLan').click());
+  $('wizBtnWinNet').addEventListener('click', () => $('btnOpenWinNetSettings').click());
+
+  $('rngPanX').addEventListener('input', (ev) => {
+    localEffects.pan_x = Number(ev.target.value);
+    pushEffects(false);
+  });
+  $('rngPanY').addEventListener('input', (ev) => {
+    localEffects.pan_y = Number(ev.target.value);
+    pushEffects(false);
+  });
+
+  $('toggleMinimizeTray').addEventListener('change', async (ev) => {
+    await api('/api/config', { method: 'POST', body: JSON.stringify({ minimize_to_tray: ev.target.checked }) });
+    await refreshState(false);
+  });
+  $('toggleStartup').addEventListener('change', async (ev) => {
+    try {
+      await api('/api/config', { method: 'POST', body: JSON.stringify({ launch_at_startup: ev.target.checked }) });
+      showToast(ev.target.checked ? 'Włączono autostart PhoneCam z Windows.' : 'Wyłączono autostart z Windows.');
+    } catch (err) {
+      showToast(`Błąd autostartu: ${err.message}`);
+    }
+    await refreshState(false);
+  });
+  $('btnQuitApp').addEventListener('click', async () => {
+    await api('/api/app/quit', { method: 'POST' });
+    window.close();
   });
 
   for (const btn of document.querySelectorAll('.preset-btn')) {

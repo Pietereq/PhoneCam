@@ -1,47 +1,44 @@
-# Plan implementacji i checklista postępu — PhoneCam
+# Plan implementacji i checklista postępu — PhoneCam v1.0.0
 
-Źródło prawdy: specyfikacja **PhoneCam v1.1**.
-Docelowe urządzenia testowe: **Windows 11 Pro (`DESKTOP-3QETMFV.local`) ↔ iPhone 16 Pro (iOS 27.2.1, Safari)**.
+Źródło prawdy: specyfikacja **PhoneCam v1.1** + rozszerzenia wydania **v1.0.0**.
+Urządzenia referencyjne: **Windows 11 Pro (`DESKTOP-3QETMFV`) ↔ iPhone 16 Pro (iOS 27.2.1, Safari)**.
 
 ## Etap 0 — Przygotowanie środowiska i decyzji
 - [x] Audyt środowiska Windows 11, naprawa `ExecutionPolicy`, instalacja WinLibs (MinGW-w64) pod kompilację Rust
-- [x] Repozytorium Git, `README.md`, `ADR-001-architecture.md`, `PROTOCOL.md`, `OBS_SETUP.md`
-- [x] Potwierdzenie urządzenia testowego: **iPhone 16 Pro, iOS 27.2.1 (Safari)**
+- [x] Repozytorium GitHub (`https://github.com/Pietereq/PhoneCam`), `README.md` (PL) + `README.en.md` (EN), `ADR-001-architecture.md`, `PROTOCOL.md`, `OBS_SETUP.md`
+- [x] Potwierdzenie i weryfikacja na fizycznym **iPhone 16 Pro, iOS 27.2.1 (Safari)**
 
-## Etap 1 — HTTPS i lokalne CA (zintegrowane w `phonecam-security`)
-- [x] Czysty Rust generator Root CA (ECDSA P-256), profil iOS `.mobileconfig`, `.cer` oraz certyfikat serwera (365 dni, `serverAuth`, SAN: mDNS + LAN IP)
+## Etap 1 — HTTPS i lokalne CA (`phonecam-security`)
+- [x] Czysty Rust generator Root CA (ECDSA P-256, `schema_version = 2`, 20-bajtowe SKI/AKI, `CA:FALSE`, `DigitalSignature`, `serverAuth`, ALPN `http/1.1`), profil iOS `.mobileconfig`, `.cer` oraz certyfikat serwera (365 dni, SAN: mDNS + LAN IP)
 - [x] Automatyczne odnawianie certyfikatu serwera przy zmianie IP DHCP pod tym samym Root CA
-- [x] Zweryfikowane przez `openssl verify -CAfile ca.crt server.crt` (`OK`) oraz ścisły TLS (`rejectUnauthorized: true`)
+- [x] Zweryfikowane przez `openssl verify -CAfile ca.crt server.crt` (`OK`), ścisły TLS (`rejectUnauthorized: true`) i połączenie z Safari iOS
 
-## Etap 2 — Lokalny serwer Rust (`phonecam-server`)
-- [x] Workspace Cargo: `phonecam-core`, `phonecam-security`, `phonecam-signaling`, `phonecam-server`, `apps/launcher`
+## Etap 2 — Lokalny serwer Rust (`phonecam-server` + `phonecam-core`)
+- [x] Workspace Cargo `v1.0.0`: `phonecam-core`, `phonecam-security`, `phonecam-signaling`, `phonecam-server`, `apps/launcher`, `apps/installer`
 - [x] Tokio + Axum + Rustls HTTPS (`:8443`) + izolowany panel lokalny loopback (`127.0.0.1:8080`) + LAN CA onboarding (`:8080`)
-- [x] Wykrywanie interfejsów LAN, wybór karty, diagnostyka i przełączniki Windows Firewall / profil sieci (UAC), kody QR SVG, logi bez sekretów
+- [x] Wykrywanie interfejsów LAN, przełączniki Windows Firewall / profil sieci (UAC), kody QR SVG (bezpośredni IPv4 jako domyślny), eksport logów bez sekretów
 
 ## Etap 3 — Signaling WebRTC (`phonecam-signaling`)
-- [x] Wersjonowany protokół JSON (`v: 1`), limit 64 KiB, kody błędów, 1 aktywna sesja telefonu w MVP
-- [x] Jednorazowy kod parowania (5 min) + 256-bitowy token sesji i odbiornika
-- [x] Przekazywanie SDP offer/answer, ICE candidates (bezpośredni LAN bez obowiązkowego STUN/TURN) — zweryfikowane E2E nad `wss://` i `ws://`
+- [x] Wersjonowany protokół JSON (`v: 1`), limit 64 KiB, kody błędów, 1 aktywna sesja telefonu
+- [x] Jednorazowy kod parowania (5 min) + 256-bitowy token sesji (`reconnect_request`) i odbiornika
+- [x] Przekazywanie SDP offer/answer, ICE candidates (bezpośredni LAN bez obowiązkowego STUN/TURN)
 
-## Etap 4 — Odbiornik i panel webowy (`receiver-web` + `phone-web`)
-- [x] `phone-web`: kamera bez audio (`audio: false`), `RTCPeerConnection` LAN, przełączanie tył/przód, `track.stop()` przy zamknięciu
-- [x] `receiver-web`: odbiór ścieżki WebRTC, telemetria rzeczywistej rozdzielczości, FPS, bitrate i typu kandydata ICE
+## Etap 4 — Odbiornik, telefon i anty-freeze (`receiver-web` + `phone-web`)
+- [x] `phone-web`: kamera bez audio (`audio: false`), sprzętowy zoom (`getCapabilities().zoom` + pinch-to-zoom), pełny ekran, latarka LED, wygaszacz OLED, przełączanie obiektywu na telefonie oraz **auto-reconnect z backoffem wykładniczym**
+- [x] `receiver-web`: potok `MediaStreamTrackProcessor` (zero freezowania w tle), telemetria rzeczywistej rozdzielczości, FPS, **zgubionych klatek (`drops`)**, bitrate i kandydata ICE
 
-## Etap 5 — Ręczny wybór `1080p` / `720p`
-- [x] Przełącznik `1080p` (domyślny) / `720p` w panelu desktopowym i na stronie telefonu z synchronizacją `quality_changed`
-- [x] `applyConstraints()` + bezpieczny fallback `RTCRtpSender.replaceTrack()` + preferencje bitrate (`4–6 Mbps` / `2–4 Mbps`) + odczyt `track.getSettings()` i ostrzeżenia
+## Etap 5 — Jakość, FPS i Studio FX
+- [x] Ręczny wybór `1080p` / `720p` oraz `30` / `60` / `Odblokowane` FPS z `applyConstraints()`, `replaceTrack()` i `getSettings()`
+- [x] Studio FX na żywo: lustro, obrót, kadrowanie `Wypełnij 16:9` / `Dopasuj`, **Pan X / Pan Y**, presety wbudowane + **własne zapisane presety (`saved_presets`)**, Prywatność / BRB, Zamroź klatkę, Zdjęcie PNG
 
-## Etap 6 — Aplikacja desktopowa Windows (`PhoneCam.exe` + szkielet Tauri 2)
-- [x] Samodzielny plik wykonywalny `dist/PhoneCam.exe` (12.9 MB, osadzone zasoby web, autostart serwera, natywne okno aplikacji bez konsoli)
-- [x] Interfejs desktopowy z przełącznikami Start/Stop serwera, Windows Firewall, profilu sieci `Public`/`Private`, interfejsu LAN, certyfikatu TLS, kodów QR, jakości, aparatu i eksportu logów
-- [x] Zapis preferencji użytkownika w `%APPDATA%\PhoneCam\config.json`
-- [x] Szkielet `apps/desktop/src-tauri/` gotowy pod budowanie instalatora NSIS po ewentualnej instalacji MSVC (`scripts/setup-msvc-tauri.ps1`)
+## Etap 6 — Wirtualna kamera Windows i integracja OBS
+- [x] Natywny zapis NV12 do pamięci współdzielonej `OBSVirtualCamVideo` (80-bajtowy `QueueHeader` ABI, zweryfikowany testami) — kamera widoczna bezpośrednio w Discordzie, Zoomie, Teams i przeglądarkach bez włączonego OBS
+- [x] Obsługa samodzielnego folderu `vcam\` (`%LOCALAPPDATA%\Programs\PhoneCam\vcam\`) z fallbackiem do OBS + zmiana nazwy urządzenia w rejestrze Windows
+- [x] Dedykowany bezramkowy odbiornik `/receiver?mode=obs&token=...` dla OBS Browser Source
 
-## Etap 7 — Integracja OBS
-- [x] Dedykowany bezramkowy odbiornik `/receiver?mode=obs&token=...` dla OBS Browser Source + opcja oszczędzania baterii iPhone'a przy aktywnym OBS + instrukcja w UI i `docs/OBS_SETUP.md`
-
-## Oczekuje na testy fizyczne użytkownika (Etap 8 / odbiór na sprzęcie)
-- [ ] Test na fizycznym **iPhone 16 Pro (iOS 27.2.1, Safari)**: zaufanie CA `.mobileconfig`, dostęp do tylnej/przedniej kamery bez mikrofonu, rzeczywiste `getSettings()` dla `1080p` i `720p`
-- [ ] Test przełączników Windows Firewall i profilu sieci `Private` w zakładce „Sieć i Firewall” (akceptacja UAC)
-- [ ] Test w OBS Studio (Browser Source → OBS Virtual Camera → Discord + druga aplikacja)
-- [ ] Test stabilności (utrata Wi-Fi, uśpienie/wybudzenie, długa sesja 30–60 min)
+## Etap 7 — Wydanie produkcyjne `v1.0.0` (Windows 11)
+- [x] Natywny **System Tray Windows** (`apps/launcher/src/tray.rs`) z wbudowaną ikoną, menu kontekstowym, minimalizacją do zasobnika oraz **autostartem z Windows** (`HKCU\...\Run\PhoneCam`, `--minimized`)
+- [x] 3-krokowy **Kreator pierwszego uruchomienia** w panelu Desktop + przełącznik języka **`PL | EN`** + 5 motywów studyjnych
+- [x] Graficzny **kreator instalatora Win32** (`PhoneCam-Setup-1.0.0.exe`) z osadzoną ikoną PE, wyborem skrótów/autostartu i czystą deinstalacją
+- [x] **Auto-updater z weryfikacją SHA-256 (`SHA256SUMS.txt`)** + **GitHub Actions CI/CD** (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)
+- [x] Zaktualizowany szkielet Tauri 2 (`apps/desktop/src-tauri/` na `v1.0.0`)

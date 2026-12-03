@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build PhoneCam & Installer + SHA256SUMS
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          cargo build --release -p phonecam
+          Copy-Item target/release/PhoneCam.exe dist/PhoneCam.exe -Force
+          Copy-Item target/release/PhoneCam.exe "dist/PhoneCam-$ver-portable.exe" -Force
+
+          cargo test --workspace
+
+          cargo build --release -p phonecam-setup
+          Copy-Item target/release/PhoneCam-Setup.exe "dist/PhoneCam-Setup-$ver.exe" -Force
+
+          $setupHash = (Get-FileHash "dist/PhoneCam-Setup-$ver.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $portHash  = (Get-FileHash "dist/PhoneCam-$ver-portable.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+            "$setupHash  PhoneCam-Setup-$ver.exe"
+            "$portHash  PhoneCam-$ver-portable.exe"
+          ) | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding UTF8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/PhoneCam-Setup-*.exe
+            dist/PhoneCam-*-portable.exe
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

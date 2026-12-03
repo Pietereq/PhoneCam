@@ -191,6 +191,29 @@ pub(crate) fn run_elevated_powershell_public(elevated_cmd: &str) -> Result<(), S
     run_elevated_powershell(elevated_cmd)
 }
 
+/// Checks if PhoneCam is configured to launch automatically with Windows (HKCU Run key).
+pub fn is_windows_startup_enabled() -> bool {
+    let ps = "if (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'PhoneCam' -ErrorAction SilentlyContinue) { 'true' } else { 'false' }";
+    hidden_powershell(ps)
+        .map(|s| s.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// Enables or disables automatic launch with Windows (HKCU Run key, no UAC required).
+pub fn set_windows_startup(enable: bool) -> Result<(), String> {
+    let ps = if enable {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Nie udało się ustalić ścieżki PhoneCam.exe: {e}"))?;
+        let exe_str = exe.display().to_string().replace('\'', "''");
+        format!(
+            "Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'PhoneCam' -Value '\"{exe_str}\" --minimized' -ErrorAction Stop"
+        )
+    } else {
+        "Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'PhoneCam' -ErrorAction SilentlyContinue".to_string()
+    };
+    hidden_powershell(&ps).map(|_| ())
+}
+
 /// Opens Windows 11 Ethernet / Network Settings page directly.
 pub fn open_windows_ethernet_settings() -> Result<(), String> {
     let mut cmd = Command::new("cmd.exe");

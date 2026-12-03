@@ -32,6 +32,10 @@ const peers = new Map();
 let statsTimer = null;
 let wakeLock = null;
 let isSwitchingTrack = false;
+let userStopped = false;
+let reconnectAttempt = 0;
+let reconnectTimer = null;
+const MAX_RECONNECT_ATTEMPTS = 12;
 const TOKEN_STORAGE_KEY = 'phonecam_session_token';
 
 function getSavedToken() {
@@ -602,9 +606,13 @@ function closeAllPeers() {
 }
 
 function connectSignaling(code) {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${wsProto}//${window.location.host}/ws?role=phone`;
-  setState('Parowanie...', 'warn');
+  setState(reconnectAttempt > 0 ? `Wznawianie (${reconnectAttempt}/${MAX_RECONNECT_ATTEMPTS})...` : 'Parowanie...', 'warn');
   logDiag(`Łączenie z serwerem sygnalizacyjnym: ${wsUrl}`);
 
   ws = new WebSocket(wsUrl);
@@ -637,6 +645,7 @@ function connectSignaling(code) {
 
     switch (msg.type) {
       case 'pair_accepted':
+        reconnectAttempt = 0;
         sessionId = msg.session_id || null;
         if (msg.token) {
           saveToken(msg.token);
@@ -745,6 +754,20 @@ function connectSignaling(code) {
   };
 
   ws.onclose = () => {
+    ws = null;
+    if (localStream && !userStopped && getSavedToken() && reconnectAttempt < MAX_RECONNECT_ATTEMPTS) {
+      closeAllPeers();
+      reconnectAttempt += 1;
+      const delayMs = Math.min(8000, 1000 + reconnectAttempt * 800);
+      setState(`Wznawianie (${reconnectAttempt}/${MAX_RECONNECT_ATTEMPTS})...`, 'warn');
+      logDiag(`Utracono połączenie z PC — automatyczna próba wznowienia za ${(delayMs / 1000).toFixed(1)} s...`);
+      reconnectTimer = window.setTimeout(() => {
+        if (localStream && !userStopped) {
+          connectSignaling(el.pairCode.value);
+        }
+      }, delayMs);
+      return;
+    }
     if (localStream) {
       setState('Rozłączono', 'idle');
       logDiag('Połączenie z serwerem zostało przerwane.');
@@ -762,6 +785,8 @@ async function startCameraAndPair() {
     return;
   }
 
+  userStopped = false;
+  reconnectAttempt = 0;
   setWarning('');
   el.btnStart.disabled = true;
   setState('Uruchamianie...', 'warn');
@@ -790,6 +815,12 @@ async function startCameraAndPair() {
 }
 
 function stopAll(reason = 'Zatrzymano przez użytkownika', notify = true) {
+  userStopped = true;
+  reconnectAttempt = 0;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   if (statsTimer) {
     clearInterval(statsTimer);
     statsTimer = null;
@@ -945,6 +976,12 @@ function init() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && localStream) {
       acquireWakeLock();
+    }
+  });
+  window.addEventListener('online', () => {
+    if (localStream && !userStopped && (!ws || ws.readyState !== WebSocket.OPEN) && getSavedToken()) {
+      logDiag('Sieć Wi-Fi wróciła — natychmiastowe wznawianie połączenia...');
+      connectSignaling(el.pairCode.value);
     }
   });
 

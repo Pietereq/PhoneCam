@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
 use std::process::Command;
 
 #[cfg(target_os = "windows")]
@@ -17,6 +19,8 @@ pub struct UpdateStatus {
     pub update_available: bool,
     pub release_url: String,
     pub installer_download_url: Option<String>,
+    pub installer_filename: Option<String>,
+    pub sha256_sums_url: Option<String>,
     pub release_notes: Option<String>,
     pub checked: bool,
     pub error: Option<String>,
@@ -30,6 +34,8 @@ impl Default for UpdateStatus {
             update_available: false,
             release_url: format!("https://github.com/{GITHUB_REPO}/releases"),
             installer_download_url: None,
+            installer_filename: None,
+            sha256_sums_url: None,
             release_notes: None,
             checked: false,
             error: None,
@@ -54,6 +60,22 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
+pub fn lookup_sha256_in_sums(sums_text: &str, filename: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if name.eq_ignore_ascii_case(filename) && hash.len() == 64 {
+            return Some(hash.to_lowercase());
+        }
+    }
+    None
+}
+
 /// Queries GitHub Releases API for the latest PhoneCam release without blocking LAN streaming.
 pub fn check_github_update() -> UpdateStatus {
     let mut status = UpdateStatus::default();
@@ -64,11 +86,14 @@ try {{
   $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{GITHUB_REPO}/releases/latest' -Headers @{{ 'User-Agent' = 'PhoneCam-Updater/{CURRENT_VERSION}'; 'Accept' = 'application/vnd.github+json' }} -TimeoutSec 6 -ErrorAction Stop
   $setupAsset = $rel.assets | Where-Object {{ $_.name -like '*Setup*.exe' }} | Select-Object -First 1
   if (-not $setupAsset) {{ $setupAsset = $rel.assets | Where-Object {{ $_.name -like '*.exe' }} | Select-Object -First 1 }}
+  $sumsAsset = $rel.assets | Where-Object {{ $_.name -ieq 'SHA256SUMS.txt' }} | Select-Object -First 1
   @{{
     ok = $true
     tag = [string]$rel.tag_name
     html_url = [string]$rel.html_url
     download_url = if ($setupAsset) {{ [string]$setupAsset.browser_download_url }} else {{ '' }}
+    download_name = if ($setupAsset) {{ [string]$setupAsset.name }} else {{ '' }}
+    sums_url = if ($sumsAsset) {{ [string]$sumsAsset.browser_download_url }} else {{ '' }}
     body = if ($rel.body) {{ ([string]$rel.body).Substring(0, [Math]::Min(([string]$rel.body).Length, 500)) }} else {{ '' }}
   }} | ConvertTo-Json -Compress
 }} catch {{
@@ -86,6 +111,10 @@ try {{
         html_url: String,
         #[serde(default)]
         download_url: String,
+        #[serde(default)]
+        download_name: String,
+        #[serde(default)]
+        sums_url: String,
         #[serde(default)]
         body: String,
         #[serde(default)]
@@ -105,6 +134,12 @@ try {{
             if !r.download_url.is_empty() {
                 status.installer_download_url = Some(r.download_url);
             }
+            if !r.download_name.is_empty() {
+                status.installer_filename = Some(r.download_name);
+            }
+            if !r.sums_url.is_empty() {
+                status.sha256_sums_url = Some(r.sums_url);
+            }
             if !r.body.trim().is_empty() {
                 status.release_notes = Some(r.body);
             }
@@ -113,14 +148,19 @@ try {{
             status.error = Some(r.err);
         }
         None => {
-            status.error = Some("Brak połączenia z GitHub (aplikacja nadal działa w pełni offline w LAN).".to_string());
+            status.error = Some("Brak połączenia z GitHub (aplikacja działa w pełni offline w LAN).".to_string());
         }
     }
     status
 }
 
-/// Downloads the official GitHub Release installer from Pietereq/PhoneCam and launches it.
-pub fn download_and_launch_installer(download_url: &str) -> Result<String, String> {
+/// Downloads the official GitHub Release installer from Pietereq/PhoneCam, verifies its SHA-256 checksum
+/// against `SHA256SUMS.txt` when published, and launches it.
+pub fn download_and_launch_installer(status: &UpdateStatus) -> Result<String, String> {
+    let download_url = status
+        .installer_download_url
+        .as_deref()
+        .ok_or_else(|| "Brak pliku instalatora w wydaniu GitHub.".to_string())?;
     let expected_prefix = format!("https://github.com/{GITHUB_REPO}/releases/download/");
     if !download_url.starts_with(&expected_prefix) || !download_url.ends_with(".exe") {
         return Err("Odrzucono nieoficjalny adres pobierania aktualizacji.".to_string());
@@ -131,10 +171,33 @@ pub fn download_and_launch_installer(download_url: &str) -> Result<String, Strin
     let safe_out = out_path.display().to_string().replace('\'', "''");
 
     let ps = format!(
-        "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '{safe_url}' -OutFile '{safe_out}' -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop"
+        "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '{safe_url}' -OutFile '{safe_out}' -UseBasicParsing -TimeoutSec 90 -ErrorAction Stop"
     );
     crate::network::run_hidden_powershell_public(&ps)
         .map_err(|e| format!("Błąd pobierania instalatora aktualizacji: {e}"))?;
+
+    // Verify SHA-256 integrity against SHA256SUMS.txt if present on the Release
+    if let (Some(sums_url), Some(filename)) = (&status.sha256_sums_url, &status.installer_filename) {
+        if sums_url.starts_with(&expected_prefix) {
+            let safe_sums = sums_url.replace('\'', "''");
+            let sums_ps = format!(
+                "$ProgressPreference = 'SilentlyContinue'; (Invoke-WebRequest -Uri '{safe_sums}' -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop).Content"
+            );
+            let sums_text = crate::network::run_hidden_powershell_public(&sums_ps)
+                .map_err(|e| format!("Nie udało się pobrać SHA256SUMS.txt do weryfikacji: {e}"))?;
+            let expected_hash = lookup_sha256_in_sums(&sums_text, filename)
+                .ok_or_else(|| format!("Brak wpisu SHA-256 dla {filename} w SHA256SUMS.txt."))?;
+            let bytes = fs::read(&out_path)
+                .map_err(|e| format!("Nie można odczytać pobranego instalatora: {e}"))?;
+            let actual_hash = hex::encode(Sha256::digest(&bytes));
+            if actual_hash != expected_hash {
+                let _ = fs::remove_file(&out_path);
+                return Err(format!(
+                    "Weryfikacja SHA-256 nie powiodła się! Oczekiwano {expected_hash}, otrzymano {actual_hash}. Plik został usunięty."
+                ));
+            }
+        }
+    }
 
     Command::new(&out_path)
         .spawn()
@@ -162,10 +225,23 @@ mod tests {
 
     #[test]
     fn compares_semver_versions_correctly() {
-        assert!(is_newer_version("0.3.0", "0.3.1"));
-        assert!(is_newer_version("0.3.0", "v0.4.0"));
         assert!(is_newer_version("0.3.0", "1.0.0"));
-        assert!(!is_newer_version("0.3.0", "0.3.0"));
-        assert!(!is_newer_version("0.3.0", "0.2.9"));
+        assert!(is_newer_version("1.0.0", "v1.0.1"));
+        assert!(!is_newer_version("1.0.0", "1.0.0"));
+        assert!(!is_newer_version("1.0.0", "0.9.9"));
+    }
+
+    #[test]
+    fn verifies_sha256_sums_line_parsing() {
+        let sample = "a".repeat(64) + "  PhoneCam-Setup-1.0.0.exe\n" + &"b".repeat(64) + " *PhoneCam-1.0.0-portable.exe\n";
+        assert_eq!(
+            lookup_sha256_in_sums(&sample, "PhoneCam-Setup-1.0.0.exe"),
+            Some("a".repeat(64))
+        );
+        assert_eq!(
+            lookup_sha256_in_sums(&sample, "PhoneCam-1.0.0-portable.exe"),
+            Some("b".repeat(64))
+        );
+        assert_eq!(lookup_sha256_in_sums(&sample, "missing.exe"), None);
     }
 }

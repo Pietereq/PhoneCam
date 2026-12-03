@@ -11,6 +11,8 @@ let effects = {
   rotation: 0,
   zoom: 1.0,
   fill_crop: true,
+  pan_x: 0,
+  pan_y: 0,
   brightness: 100,
   contrast: 100,
   saturation: 100,
@@ -215,11 +217,15 @@ function renderSourceFrame(source, srcW, srcH) {
 
   const drawW = srcW * scale;
   const drawH = srcH * scale;
+  const panXRange = Math.max(Math.abs(drawW - outW) / 2, outW * 0.28);
+  const panYRange = Math.max(Math.abs(drawH - outH) / 2, outH * 0.28);
+  const shiftX = ((Number(effects.pan_x) || 0) / 50) * panXRange;
+  const shiftY = ((Number(effects.pan_y) || 0) / 50) * panYRange;
 
   ctx.save();
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, outW, outH);
-  ctx.translate(outW / 2, outH / 2);
+  ctx.translate(outW / 2 + shiftX, outH / 2 + shiftY);
   if (effects.mirror) ctx.scale(-1, 1);
   if (rotDeg !== 0) ctx.rotate((rotDeg * Math.PI) / 180);
   ctx.filter = buildCanvasFilterString();
@@ -398,10 +404,12 @@ function startStatsLoop() {
       let width = video.videoWidth || canvas.width || 0;
       let height = video.videoHeight || canvas.height || 0;
       let candidateType = '—';
+      let framesDropped = 0;
 
       stats.forEach((report) => {
         if (report.type === 'inbound-rtp' && report.kind === 'video') {
           if (typeof report.framesPerSecond === 'number') fps = report.framesPerSecond;
+          if (typeof report.framesDropped === 'number') framesDropped = report.framesDropped;
           if (report.frameWidth) width = report.frameWidth;
           if (report.frameHeight) height = report.frameHeight;
           if (typeof report.bytesReceived === 'number' && typeof report.timestamp === 'number') {
@@ -428,6 +436,7 @@ function startStatsLoop() {
         height,
         fps: Number(fps.toFixed(1)),
         bitrateMbps: Number(bitrateMbps.toFixed(2)),
+        framesDropped,
         iceState: pc.iceConnectionState,
         candidateType,
       });

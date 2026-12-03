@@ -4,12 +4,13 @@ pub mod network;
 pub mod updater;
 pub mod vcam;
 
-pub use config::{AppConfig, CameraFacing, FpsMode, StudioEffects, VideoQuality};
+pub use config::{AppConfig, CameraFacing, FpsMode, SavedFxPreset, StudioEffects, VideoQuality};
 pub use logging::{LogEntry, LogRing};
 pub use network::{
     FirewallStatus, NetworkInterfaceInfo, NetworkProfileInfo, SystemNetworkSnapshot,
     apply_firewall_rule, detect_lan_interfaces, get_hostname, inspect_windows_network,
-    open_windows_ethernet_settings, quick_fix_private_and_firewall, set_network_profile_category,
+    is_windows_startup_enabled, open_windows_ethernet_settings, quick_fix_private_and_firewall,
+    set_network_profile_category, set_windows_startup,
 };
 pub use updater::{
     CURRENT_VERSION, GITHUB_REPO, UpdateStatus, check_github_update, download_and_launch_installer,

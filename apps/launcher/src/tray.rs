@@ -1,0 +1,313 @@
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::OnceLock;
+use tokio::sync::mpsc::UnboundedSender;
+
+#[derive(Debug, Clone, Copy)]
+pub enum TrayCommand {
+    OpenWindow,
+    TogglePrivacy,
+    NewPairingCode,
+    Quit,
+}
+
+static TRAY_TX: OnceLock<UnboundedSender<TrayCommand>> = OnceLock::new();
+
+#[cfg(target_os = "windows")]
+mod win32 {
+    use super::c_void;
+
+    pub type Hwnd = *mut c_void;
+    pub type Hinstance = *mut c_void;
+    pub type Hicon = *mut c_void;
+    pub type Hmenu = *mut c_void;
+    pub type Wparam = usize;
+    pub type Lparam = isize;
+    pub type Lresult = isize;
+
+    pub const WM_DESTROY: u32 = 0x0002;
+    pub const WM_COMMAND: u32 = 0x0111;
+    pub const WM_USER_TRAY: u32 = 0x0400 + 42;
+    pub const WM_LBUTTONUP: u32 = 0x0202;
+    pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+    pub const WM_RBUTTONUP: u32 = 0x0205;
+
+    pub const NIM_ADD: u32 = 0x0000_0000;
+    pub const NIM_DELETE: u32 = 0x0000_0002;
+    pub const NIF_MESSAGE: u32 = 0x0000_0001;
+    pub const NIF_ICON: u32 = 0x0000_0002;
+    pub const NIF_TIP: u32 = 0x0000_0004;
+
+    pub const MF_STRING: u32 = 0x0000_0000;
+    pub const MF_SEPARATOR: u32 = 0x0000_0800;
+    pub const TPM_RIGHTBUTTON: u32 = 0x0002;
+    pub const TPM_BOTTOMALIGN: u32 = 0x0020;
+
+    pub const ID_OPEN: usize = 1001;
+    pub const ID_PRIVACY: usize = 1002;
+    pub const ID_NEW_CODE: usize = 1003;
+    pub const ID_QUIT: usize = 1004;
+
+    #[repr(C)]
+    pub struct Point {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    #[repr(C)]
+    pub struct Msg {
+        pub hwnd: Hwnd,
+        pub message: u32,
+        pub wparam: Wparam,
+        pub lparam: Lparam,
+        pub time: u32,
+        pub pt: Point,
+    }
+
+    #[repr(C)]
+    pub struct WndClassW {
+        pub style: u32,
+        pub lpfn_wnd_proc: Option<unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult>,
+        pub cb_cls_extra: i32,
+        pub cb_wnd_extra: i32,
+        pub h_instance: Hinstance,
+        pub h_icon: Hicon,
+        pub h_cursor: *mut c_void,
+        pub hbr_background: *mut c_void,
+        pub lpsz_menu_name: *const u16,
+        pub lpsz_class_name: *const u16,
+    }
+
+    #[repr(C)]
+    pub struct NotifyIconDataW {
+        pub cb_size: u32,
+        pub hwnd: Hwnd,
+        pub u_id: u32,
+        pub u_flags: u32,
+        pub u_callback_message: u32,
+        pub h_icon: Hicon,
+        pub sz_tip: [u16; 128],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetModuleHandleW(lpModuleName: *const u16) -> Hinstance;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn RegisterClassW(lpWndClass: *const WndClassW) -> u16;
+        pub fn CreateWindowExW(
+            dwExStyle: u32,
+            lpClassName: *const u16,
+            lpWindowName: *const u16,
+            dwStyle: u32,
+            x: i32,
+            y: i32,
+            nWidth: i32,
+            nHeight: i32,
+            hWndParent: Hwnd,
+            hMenu: Hmenu,
+            hInstance: Hinstance,
+            lpParam: *mut c_void,
+        ) -> Hwnd;
+        pub fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> Lresult;
+        pub fn GetMessageW(lpMsg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
+        pub fn TranslateMessage(lpMsg: *const Msg) -> i32;
+        pub fn DispatchMessageW(lpMsg: *const Msg) -> Lresult;
+        pub fn PostQuitMessage(nExitCode: i32);
+        pub fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> i32;
+        pub fn LoadIconW(hInstance: Hinstance, lpIconName: *const u16) -> Hicon;
+        pub fn CreatePopupMenu() -> Hmenu;
+        pub fn AppendMenuW(hMenu: Hmenu, uFlags: u32, uIDNewItem: usize, lpNewItem: *const u16) -> i32;
+        pub fn TrackPopupMenu(
+            hMenu: Hmenu,
+            uFlags: u32,
+            x: i32,
+            y: i32,
+            nReserved: i32,
+            hwnd: Hwnd,
+            prcRect: *const c_void,
+        ) -> i32;
+        pub fn DestroyMenu(hMenu: Hmenu) -> i32;
+        pub fn GetCursorPos(lpPoint: *mut Point) -> i32;
+        pub fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        pub fn Shell_NotifyIconW(dwMessage: u32, lpData: *const NotifyIconDataW) -> i32;
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn tray_wnd_proc(
+    hwnd: win32::Hwnd,
+    msg: u32,
+    wparam: win32::Wparam,
+    lparam: win32::Lparam,
+) -> win32::Lresult {
+    match msg {
+        win32::WM_USER_TRAY => {
+            let ev = (lparam as u32) & 0xFFFF;
+            if ev == win32::WM_LBUTTONDBLCLK || ev == win32::WM_LBUTTONUP {
+                if let Some(tx) = TRAY_TX.get() {
+                    let _ = tx.send(TrayCommand::OpenWindow);
+                }
+            } else if ev == win32::WM_RBUTTONUP {
+                unsafe {
+                    let menu = win32::CreatePopupMenu();
+                    if !menu.is_null() {
+                        let open_s = to_wide("Otwórz PhoneCam");
+                        let priv_s = to_wide("Przełącz Prywatność / BRB");
+                        let code_s = to_wide("Nowy kod parowania QR");
+                        let quit_s = to_wide("Zakończ PhoneCam");
+
+                        win32::AppendMenuW(menu, win32::MF_STRING, win32::ID_OPEN, open_s.as_ptr());
+                        win32::AppendMenuW(menu, win32::MF_STRING, win32::ID_PRIVACY, priv_s.as_ptr());
+                        win32::AppendMenuW(menu, win32::MF_STRING, win32::ID_NEW_CODE, code_s.as_ptr());
+                        win32::AppendMenuW(menu, win32::MF_SEPARATOR, 0, ptr::null());
+                        win32::AppendMenuW(menu, win32::MF_STRING, win32::ID_QUIT, quit_s.as_ptr());
+
+                        let mut pt = win32::Point { x: 0, y: 0 };
+                        win32::GetCursorPos(&mut pt);
+                        win32::SetForegroundWindow(hwnd);
+                        win32::TrackPopupMenu(
+                            menu,
+                            win32::TPM_RIGHTBUTTON | win32::TPM_BOTTOMALIGN,
+                            pt.x,
+                            pt.y,
+                            0,
+                            hwnd,
+                            ptr::null(),
+                        );
+                        win32::DestroyMenu(menu);
+                    }
+                }
+            }
+            0
+        }
+        win32::WM_COMMAND => {
+            let id = wparam & 0xFFFF;
+            if let Some(tx) = TRAY_TX.get() {
+                match id {
+                    win32::ID_OPEN => { let _ = tx.send(TrayCommand::OpenWindow); }
+                    win32::ID_PRIVACY => { let _ = tx.send(TrayCommand::TogglePrivacy); }
+                    win32::ID_NEW_CODE => { let _ = tx.send(TrayCommand::NewPairingCode); }
+                    win32::ID_QUIT => { let _ = tx.send(TrayCommand::Quit); }
+                    _ => {}
+                }
+            }
+            0
+        }
+        win32::WM_DESTROY => {
+            unsafe { win32::PostQuitMessage(0) };
+            0
+        }
+        _ => unsafe { win32::DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+pub struct TrayHandle {
+    #[cfg(target_os = "windows")]
+    hwnd: usize,
+}
+
+impl TrayHandle {
+    pub fn shutdown(&self) {
+        #[cfg(target_os = "windows")]
+        if self.hwnd != 0 {
+            unsafe {
+                win32::PostMessageW(self.hwnd as win32::Hwnd, win32::WM_DESTROY, 0, 0);
+            }
+        }
+    }
+}
+
+/// Spawns a dedicated Win32 thread hosting the PhoneCam System Tray icon & context menu.
+#[cfg(target_os = "windows")]
+pub fn spawn_tray(tx: UnboundedSender<TrayCommand>) -> TrayHandle {
+    let _ = TRAY_TX.set(tx);
+    let (hwnd_tx, hwnd_rx) = std::sync::mpsc::channel::<usize>();
+
+    std::thread::spawn(move || unsafe {
+        let h_inst = win32::GetModuleHandleW(ptr::null());
+        let class_name = to_wide("PhoneCamTrayWindowClass");
+        let wc = win32::WndClassW {
+            style: 0,
+            lpfn_wnd_proc: Some(tray_wnd_proc),
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: h_inst,
+            h_icon: ptr::null_mut(),
+            h_cursor: ptr::null_mut(),
+            hbr_background: ptr::null_mut(),
+            lpsz_menu_name: ptr::null(),
+            lpsz_class_name: class_name.as_ptr(),
+        };
+        win32::RegisterClassW(&wc);
+
+        let title = to_wide("PhoneCam Tray");
+        let hwnd = win32::CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            title.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            h_inst,
+            ptr::null_mut(),
+        );
+        let _ = hwnd_tx.send(hwnd as usize);
+        if hwnd.is_null() {
+            return;
+        }
+
+        // Load embedded icon resource #1 from phonecam.rc
+        let h_icon = win32::LoadIconW(h_inst, 1usize as *const u16);
+        let mut tip = [0u16; 128];
+        for (i, ch) in "PhoneCam v1.0.0 — Bezprzewodowa kamera iPhone"
+            .encode_utf16()
+            .take(127)
+            .enumerate()
+        {
+            tip[i] = ch;
+        }
+
+        let nid = win32::NotifyIconDataW {
+            cb_size: std::mem::size_of::<win32::NotifyIconDataW>() as u32,
+            hwnd,
+            u_id: 1,
+            u_flags: win32::NIF_MESSAGE | win32::NIF_ICON | win32::NIF_TIP,
+            u_callback_message: win32::WM_USER_TRAY,
+            h_icon,
+            sz_tip: tip,
+        };
+        win32::Shell_NotifyIconW(win32::NIM_ADD, &nid);
+
+        let mut msg: win32::Msg = std::mem::zeroed();
+        while win32::GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+            win32::TranslateMessage(&msg);
+            win32::DispatchMessageW(&msg);
+        }
+
+        win32::Shell_NotifyIconW(win32::NIM_DELETE, &nid);
+    });
+
+    let hwnd = hwnd_rx.recv().unwrap_or(0);
+    TrayHandle { hwnd }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn spawn_tray(_tx: UnboundedSender<TrayCommand>) -> TrayHandle {
+    TrayHandle {}
+}

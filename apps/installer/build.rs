@@ -12,8 +12,24 @@ fn main() {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let res_obj = out_dir.join("installer_res.o");
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
 
+    if target_env == "msvc" {
+        let res_file = out_dir.join("installer_res.res");
+        if let Ok(s) = Command::new("rc.exe")
+            .args(["/nologo", "/fo"])
+            .arg(&res_file)
+            .arg("installer.rc")
+            .status()
+        {
+            if s.success() {
+                println!("cargo:rustc-link-arg={}", res_file.display());
+                return;
+            }
+        }
+    }
+
+    let res_obj = out_dir.join("installer_res.o");
     if let Ok(s) = Command::new("windres")
         .args(["installer.rc", "-O", "coff", "-o"])
         .arg(&res_obj)

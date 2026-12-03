@@ -11,14 +11,29 @@ fn main() {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let res_obj = out_dir.join("phonecam_res.o");
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
 
-    let status = Command::new("windres")
+    if target_env == "msvc" {
+        let res_file = out_dir.join("phonecam_res.res");
+        if let Ok(s) = Command::new("rc.exe")
+            .args(["/nologo", "/fo"])
+            .arg(&res_file)
+            .arg("phonecam.rc")
+            .status()
+        {
+            if s.success() {
+                println!("cargo:rustc-link-arg={}", res_file.display());
+                return;
+            }
+        }
+    }
+
+    let res_obj = out_dir.join("phonecam_res.o");
+    match Command::new("windres")
         .args(["phonecam.rc", "-O", "coff", "-o"])
         .arg(&res_obj)
-        .status();
-
-    match status {
+        .status()
+    {
         Ok(s) if s.success() => {
             println!("cargo:rustc-link-arg={}", res_obj.display());
         }

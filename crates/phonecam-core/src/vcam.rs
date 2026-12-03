@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
-use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{Ordering, fence};
 use std::time::Instant;
@@ -312,9 +311,30 @@ impl Drop for VirtualCameraWriter {
     }
 }
 
+fn locate_vcam_dlls() -> Option<(std::path::PathBuf, Option<std::path::PathBuf>)> {
+    let mut dirs = Vec::new();
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        dirs.push(std::path::PathBuf::from(local_app).join("Programs").join("PhoneCam").join("vcam"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.join("vcam"));
+        }
+    }
+    dirs.push(std::path::PathBuf::from(r"C:\Program Files\obs-studio\data\obs-plugins\win-dshow"));
+
+    for dir in dirs {
+        let d64 = dir.join("obs-virtualcam-module64.dll");
+        if d64.exists() {
+            let d32 = dir.join("obs-virtualcam-module32.dll");
+            return Some((d64, if d32.exists() { Some(d32) } else { None }));
+        }
+    }
+    None
+}
+
 pub fn inspect_virtual_camera_driver() -> (bool, String, bool) {
-    let obs_dll64 = Path::new(r"C:\Program Files\obs-studio\data\obs-plugins\win-dshow\obs-virtualcam-module64.dll");
-    let obs_driver_available = obs_dll64.exists();
+    let obs_driver_available = locate_vcam_dlls().is_some();
 
     let ps = format!(
         r#"
@@ -369,15 +389,21 @@ foreach ($p in $paths) {{
     crate::network::run_elevated_powershell_public(&cmd)
 }
 
-/// Registers the official OBS Virtual Camera DirectShow DLLs (64-bit + 32-bit) via UAC if not yet registered.
+/// Registers the standalone/OBS Virtual Camera DirectShow DLLs (64-bit + 32-bit) via UAC.
 pub fn register_virtual_camera_driver() -> Result<(), String> {
-    let cmd = r#"
-$d64 = 'C:\Program Files\obs-studio\data\obs-plugins\win-dshow\obs-virtualcam-module64.dll'
-$d32 = 'C:\Program Files\obs-studio\data\obs-plugins\win-dshow\obs-virtualcam-module32.dll'
-if (Test-Path $d64) { regsvr32.exe /i /s $d64 } else { throw 'Brak pliku obs-virtualcam-module64.dll' }
-if (Test-Path $d32) { regsvr32.exe /i /s $d32 }
-"#;
-    crate::network::run_elevated_powershell_public(cmd)
+    let Some((d64, d32)) = locate_vcam_dlls() else {
+        return Err(
+            "Nie znaleziono sterownika kamery (obs-virtualcam-module64.dll). Uruchom pełny instalator PhoneCam-Setup lub zainstaluj OBS Studio."
+                .to_string(),
+        );
+    };
+    let s64 = d64.display().to_string().replace('\'', "''");
+    let part32 = match d32 {
+        Some(p32) => format!("; regsvr32.exe /i /s '{}'", p32.display().to_string().replace('\'', "''")),
+        None => String::new(),
+    };
+    let cmd = format!("regsvr32.exe /i /s '{s64}'{part32}");
+    crate::network::run_elevated_powershell_public(&cmd)
 }
 
 #[cfg(test)]
