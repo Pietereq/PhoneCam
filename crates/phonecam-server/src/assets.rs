@@ -9,6 +9,28 @@ pub const PHONE_JS: &str = include_str!("../../../apps/phone-web/app.js");
 pub const RECEIVER_HTML: &str = include_str!("../../../apps/receiver-web/index.html");
 pub const RECEIVER_JS: &str = include_str!("../../../apps/receiver-web/app.js");
 
+pub const PHONECAM_ICON_PNG: &[u8] = include_bytes!("../../../docs/assets/phonecam-icon.png");
+
+pub const PHONE_MANIFEST_JSON: &str = r##"{
+  "name": "PhoneCam",
+  "short_name": "PhoneCam",
+  "description": "Bezprzewodowa kamera iPhone dla Windows 11 (LAN WebRTC)",
+  "start_url": "/phone",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#111214",
+  "theme_color": "#111214",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}"##;
+
 pub fn render_ca_setup_html(mdns_host: &str, lan_ip: &str, https_port: u16) -> String {
     let mdns_https = format!("https://{mdns_host}:{https_port}/phone");
     let ip_https = format!("https://{lan_ip}:{https_port}/phone");

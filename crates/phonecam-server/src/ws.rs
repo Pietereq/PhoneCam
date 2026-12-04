@@ -1,8 +1,10 @@
+use crate::runtime::PhoneCamRuntime;
 use axum::extract::ws::{Message, WebSocket};
-use phonecam_signaling::{PhoneStats, SignalMessage, SignalPayload, SignalingHub};
+use phonecam_signaling::{PhoneStats, SignalMessage, SignalPayload};
 use tokio::sync::mpsc;
 
-pub async fn handle_socket(mut socket: WebSocket, hub: SignalingHub) {
+pub async fn handle_socket(mut socket: WebSocket, rt: PhoneCamRuntime) {
+    let hub = rt.hub.clone();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let mut phone_session_id: Option<String> = None;
     let mut receiver_id_bound: Option<String> = None;
@@ -32,8 +34,24 @@ pub async fn handle_socket(mut socket: WebSocket, hub: SignalingHub) {
                         };
 
                         match parsed.payload {
-                            SignalPayload::PairRequest { code, device_label } => {
-                                match hub.handle_pair_request(&code, device_label, tx.clone()).await {
+                            SignalPayload::PairRequest { code, device_label, remember_device } => {
+                                match hub.handle_pair_request(&code, device_label, remember_device, tx.clone()).await {
+                                    Ok((sess_id, new_trusted)) => {
+                                        phone_session_id = Some(sess_id);
+                                        if let Some((token_hash, label)) = new_trusted {
+                                            rt.persist_trusted_device(token_hash, label).await;
+                                        }
+                                    }
+                                    Err((err_code, err_msg)) => {
+                                        let err = SignalMessage::error(None, err_code, err_msg);
+                                        if let Ok(s) = serde_json::to_string(&err) {
+                                            let _ = tx.send(s);
+                                        }
+                                    }
+                                }
+                            }
+                            SignalPayload::TrustedPairRequest { trusted_token, device_label } => {
+                                match hub.handle_trusted_pair_request(&trusted_token, device_label, tx.clone()).await {
                                     Ok(sess_id) => {
                                         phone_session_id = Some(sess_id);
                                     }

@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VideoQuality {
+    #[serde(rename = "4k")]
+    P2160,
     #[serde(rename = "1080p")]
     P1080,
     #[serde(rename = "720p")]
@@ -19,6 +22,7 @@ impl Default for VideoQuality {
 impl VideoQuality {
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::P2160 => "4k",
             Self::P1080 => "1080p",
             Self::P720 => "720p",
         }
@@ -76,16 +80,23 @@ impl FpsMode {
 #[serde(default)]
 pub struct StudioEffects {
     pub mirror: bool,
-    pub rotation: u16, // 0, 90, 180, 270
-    pub zoom: f32,     // kept for backwards compatibility (hardware zoom lives on iPhone)
+    pub rotation: u16,       // 0, 90, 180, 270
+    pub zoom: f32,           // kept for backwards compatibility (hardware zoom lives on iPhone)
     pub fill_crop: bool,
-    pub pan_x: i16,      // -50 .. 50 (%)
-    pub pan_y: i16,      // -50 .. 50 (%)
-    pub brightness: i16, // 50 .. 160 (%)
-    pub contrast: i16,   // 50 .. 160 (%)
-    pub saturation: i16, // 0 .. 180 (%)
-    pub warmth: i16,     // -30 .. 30
-    pub preset: String,  // "natural" | "crisp" | "cinematic" | "noir" | "night"
+    pub aspect_mode: String, // "16:9" | "9:16"
+    pub pan_x: i16,          // -50 .. 50 (%)
+    pub pan_y: i16,          // -50 .. 50 (%)
+    pub brightness: i16,     // 50 .. 160 (%)
+    pub contrast: i16,       // 50 .. 160 (%)
+    pub saturation: i16,     // 0 .. 180 (%)
+    pub warmth: i16,         // -30 .. 30
+    pub gamma: i16,          // 60 .. 180 (%) — low-light lift / exposure
+    pub sharpen: i16,        // 0 .. 100
+    pub vignette: i16,       // 0 .. 100
+    pub portrait_blur: i16,  // 0 .. 100 (100% local soft edge portrait blur)
+    pub grid_overlay: bool,  // Rule of Thirds + crosshair (preview-only, never in vcam/OBS)
+    pub use_custom_brb: bool,
+    pub preset: String,      // "natural" | "crisp" | "cinematic" | "noir" | "night"
     pub privacy_mode: bool,
     pub freeze_frame: bool,
 }
@@ -97,12 +108,19 @@ impl Default for StudioEffects {
             rotation: 0,
             zoom: 1.0,
             fill_crop: true,
+            aspect_mode: "16:9".to_string(),
             pan_x: 0,
             pan_y: 0,
             brightness: 100,
             contrast: 100,
             saturation: 100,
             warmth: 0,
+            gamma: 100,
+            sharpen: 0,
+            vignette: 0,
+            portrait_blur: 0,
+            grid_overlay: false,
+            use_custom_brb: false,
             preset: "natural".to_string(),
             privacy_mode: false,
             freeze_frame: false,
@@ -116,7 +134,22 @@ pub struct SavedFxPreset {
     pub effects: StudioEffects,
 }
 
-/// Non-secret user preferences persisted locally (never stores tokens, SDP, or private keys).
+/// Remembered iPhone trusted for 1-tap PWA reconnection (stores only SHA-256 hash of token).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustedDevice {
+    pub id: String,
+    pub label: String,
+    pub token_hash: String,
+    pub created_at: String,
+}
+
+pub fn hash_trusted_token(raw_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_token.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Non-secret user preferences persisted locally (never stores raw tokens, SDP, or private keys).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -125,6 +158,8 @@ pub struct AppConfig {
     pub preferred_ip: Option<String>,
     pub default_quality: VideoQuality,
     pub default_fps: FpsMode,
+    pub target_bitrate_mbps: u8,
+    pub preferred_codec: String, // "auto" | "h264" | "vp8" | "vp9"
     pub default_facing: CameraFacing,
     pub auto_start_server: bool,
     pub pause_desktop_preview_when_obs_active: bool,
@@ -136,6 +171,7 @@ pub struct AppConfig {
     pub theme: String,
     pub effects: StudioEffects,
     pub saved_presets: Vec<SavedFxPreset>,
+    pub trusted_devices: Vec<TrustedDevice>,
 }
 
 impl Default for AppConfig {
@@ -146,6 +182,8 @@ impl Default for AppConfig {
             preferred_ip: None,
             default_quality: VideoQuality::P1080,
             default_fps: FpsMode::Fps30,
+            target_bitrate_mbps: 8,
+            preferred_codec: "auto".to_string(),
             default_facing: CameraFacing::Rear,
             auto_start_server: true,
             pause_desktop_preview_when_obs_active: false,
@@ -157,6 +195,7 @@ impl Default for AppConfig {
             theme: "graphite".to_string(),
             effects: StudioEffects::default(),
             saved_presets: Vec::new(),
+            trusted_devices: Vec::new(),
         }
     }
 }
@@ -177,6 +216,10 @@ impl AppConfig {
 
     pub fn certs_dir() -> PathBuf {
         Self::data_dir().join("certs")
+    }
+
+    pub fn custom_brb_image_path() -> PathBuf {
+        Self::data_dir().join("brb-custom.png")
     }
 
     pub fn load() -> Self {

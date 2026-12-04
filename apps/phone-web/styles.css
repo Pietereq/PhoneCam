@@ -61,6 +61,20 @@ body.fs-locked {
   letter-spacing: 0.1em;
 }
 
+.tally-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+.tally-pill.tally-live { background: #3b1114; border-color: #e5484d; color: #fecaca; }
+.tally-pill.tally-brb { background: #30220a; border-color: #e59f24; color: #fde68a; }
+.tally-pill.tally-frozen { background: #13253a; border-color: #38bdf8; color: #bae6fd; }
+.tally-pill.tally-standby { background: #10241b; border-color: #30a46c; color: #7ee2b8; }
+
 .pill {
   font-size: 0.76rem;
   font-weight: 600;
@@ -87,6 +101,48 @@ body.fs-locked {
   aspect-ratio: 16 / 9;
   background: #090a0b;
   touch-action: none;
+  box-shadow: inset 0 0 0 0 transparent;
+  transition: box-shadow 0.2s ease;
+}
+.viewport.tally-live { box-shadow: inset 0 0 0 3px var(--red); }
+.viewport.tally-brb { box-shadow: inset 0 0 0 3px var(--amber); }
+.viewport.tally-frozen { box-shadow: inset 0 0 0 3px #38bdf8; }
+.viewport.tally-standby { box-shadow: inset 0 0 0 2px var(--green); }
+
+.grid-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+.grid-v1, .grid-v2 {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.28);
+}
+.grid-v1 { left: 33.333%; }
+.grid-v2 { left: 66.666%; }
+.grid-h1, .grid-h2 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.28);
+}
+.grid-h1 { top: 33.333%; }
+.grid-h2 { top: 66.666%; }
+.grid-cross {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin-left: -9px;
+  margin-top: -9px;
+  border: 1px solid rgba(255, 255, 255, 0.48);
+  border-radius: 50%;
 }
 
 /* Native iPhone Camera Fullscreen Viewfinder */
@@ -383,6 +439,90 @@ input[type="text"] {
 .cta-row.cta-3 {
   grid-template-columns: repeat(3, 1fr);
 }
+.cta-row.cta-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.trusted-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid #1f4d38;
+  background: #10241b;
+  font-size: 0.78rem;
+  color: #7ee2b8;
+}
+.mini-link {
+  border: none;
+  background: transparent;
+  color: #fca5a5;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.remember-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.remember-row input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--green);
+  flex-shrink: 0;
+}
+
+.pwa-tip {
+  font-size: 0.76rem;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 12px;
+  line-height: 1.4;
+}
+
+.blackout-overlay {
+  position: fixed;
+  inset: 0;
+  background: #000000;
+  z-index: 999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  user-select: none;
+}
+.blackout-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.74rem;
+  letter-spacing: 0.12em;
+  color: #3f434c;
+}
+.blackout-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #30a46c;
+}
+.blackout-dot.tally-live { background: #b91c1c; }
+.blackout-dot.tally-brb { background: #b45309; }
+.blackout-dot.tally-frozen { background: #0369a1; }
 
 .btn {
   border: 1px solid transparent;

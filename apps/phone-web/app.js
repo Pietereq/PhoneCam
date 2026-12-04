@@ -1,22 +1,29 @@
-/** @typedef {'1080p' | '720p'} VideoQuality */
+/** @typedef {'4k' | '1080p' | '720p'} VideoQuality */
 /** @typedef {'30' | '60' | 'unlocked'} FpsMode */
 /** @typedef {'environment' | 'user'} CameraFacing */
 
 const PROTOCOL_VERSION = 1;
 
 const QUALITY_PROFILES = {
-  '1080p': { width: 1920, height: 1080, bitrates: { '30': 5_500_000, '60': 9_000_000, unlocked: 12_000_000 } },
-  '720p': { width: 1280, height: 720, bitrates: { '30': 3_000_000, '60': 5_500_000, unlocked: 8_000_000 } },
+  '4k': { width: 3840, height: 2160, bitrates: { '30': 16_000_000, '60': 20_000_000, unlocked: 24_000_000 } },
+  '1080p': { width: 1920, height: 1080, bitrates: { '30': 6_000_000, '60': 10_000_000, unlocked: 14_000_000 } },
+  '720p': { width: 1280, height: 720, bitrates: { '30': 3_500_000, '60': 6_000_000, unlocked: 8_500_000 } },
 };
 
 /** @type {VideoQuality} */
 let selectedQuality = '1080p';
 /** @type {FpsMode} */
 let selectedFps = '30';
+let targetBitrateMbps = 8;
+let preferredCodec = 'auto'; // 'auto' | 'h264' | 'vp8' | 'vp9'
 let torchEnabled = false;
+let gridEnabled = false;
+let autoOledEnabled = false;
+let autoOledTimer = null;
+let tallyState = 'standby'; // 'live' | 'brb' | 'frozen' | 'standby'
 /** @type {CameraFacing} */
 let selectedFacing = 'environment';
-let zoomCap = null; // { min, max, step } from active iPhone lens getCapabilities().zoom
+let zoomCap = null;
 let currentZoom = 1.0;
 let zoomApplyTimer = null;
 let isFullscreen = false;
@@ -37,6 +44,7 @@ let reconnectAttempt = 0;
 let reconnectTimer = null;
 const MAX_RECONNECT_ATTEMPTS = 12;
 const TOKEN_STORAGE_KEY = 'phonecam_session_token';
+const TRUSTED_TOKEN_KEY = 'phonecam_trusted_token';
 
 function getSavedToken() {
   try { return sessionStorage.getItem(TOKEN_STORAGE_KEY) || ''; } catch { return ''; }
@@ -47,26 +55,45 @@ function saveToken(token) {
     else sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   } catch {}
 }
+function getTrustedToken() {
+  try { return localStorage.getItem(TRUSTED_TOKEN_KEY) || ''; } catch { return ''; }
+}
+function saveTrustedToken(token) {
+  try {
+    if (token) localStorage.setItem(TRUSTED_TOKEN_KEY, token);
+    else localStorage.removeItem(TRUSTED_TOKEN_KEY);
+  } catch {}
+  refreshTrustedUI();
+}
 
 const el = {
   viewport: document.getElementById('viewport'),
   video: document.getElementById('localVideo'),
+  gridOverlay: document.getElementById('gridOverlay'),
   idleOverlay: document.getElementById('idleOverlay'),
   liveDot: document.getElementById('liveDot'),
+  tallyPill: document.getElementById('tallyPill'),
   connState: document.getElementById('connState'),
   envAlert: document.getElementById('envAlert'),
   warnAlert: document.getElementById('warnAlert'),
+  pwaTip: document.getElementById('pwaTip'),
+  trustedBar: document.getElementById('trustedBar'),
+  btnForgetTrusted: document.getElementById('btnForgetTrusted'),
   pairRow: document.getElementById('pairRow'),
   pairCode: document.getElementById('pairCode'),
+  chkRememberDevice: document.getElementById('chkRememberDevice'),
   btnStart: document.getElementById('btnStart'),
   btnStop: document.getElementById('btnStop'),
+  q4k: document.getElementById('q4k'),
   q1080: document.getElementById('q1080'),
   q720: document.getElementById('q720'),
   fps30: document.getElementById('fps30'),
   fps60: document.getElementById('fps60'),
   fpsMax: document.getElementById('fpsMax'),
   btnTorch: document.getElementById('btnTorch'),
+  btnGrid: document.getElementById('btnGrid'),
   btnBlackout: document.getElementById('btnBlackout'),
+  chkAutoOled: document.getElementById('chkAutoOled'),
   btnFullscreen: document.getElementById('btnFullscreen'),
   btnFullscreenRow: document.getElementById('btnFullscreenRow'),
   fsBottomHud: document.getElementById('fsBottomHud'),
@@ -81,6 +108,8 @@ const el = {
   zoomPresets: document.getElementById('zoomPresets'),
   zoomSlider: document.getElementById('zoomSlider'),
   blackoutOverlay: document.getElementById('blackoutOverlay'),
+  blackoutDot: document.getElementById('blackoutDot'),
+  blackoutTallyText: document.getElementById('blackoutTallyText'),
   camRear: document.getElementById('camRear'),
   camFront: document.getElementById('camFront'),
   hudQuality: document.getElementById('hudQuality'),
@@ -99,6 +128,62 @@ function logDiag(msg) {
   diagLines.unshift(`[${ts}] ${msg}`);
   if (diagLines.length > 40) diagLines.pop();
   el.diagText.textContent = diagLines.join('\n');
+}
+
+function refreshTrustedUI() {
+  const hasTrusted = Boolean(getTrustedToken());
+  el.trustedBar.classList.toggle('hidden', !hasTrusted);
+  if (hasTrusted && !el.pairCode.value.trim()) {
+    el.pairRow.classList.add('hidden');
+  } else if (!localStream) {
+    el.pairRow.classList.remove('hidden');
+  }
+}
+
+function setTallyState(nextState) {
+  tallyState = nextState || 'standby';
+  el.viewport.classList.remove('tally-live', 'tally-brb', 'tally-frozen', 'tally-standby');
+  el.tallyPill.classList.remove('tally-live', 'tally-brb', 'tally-frozen', 'tally-standby');
+  el.blackoutDot.classList.remove('tally-live', 'tally-brb', 'tally-frozen');
+
+  if (!localStream) {
+    el.tallyPill.classList.add('hidden');
+    return;
+  }
+
+  el.tallyPill.classList.remove('hidden');
+  el.viewport.classList.add(`tally-${tallyState}`);
+  el.tallyPill.classList.add(`tally-${tallyState}`);
+
+  if (tallyState === 'live') {
+    el.tallyPill.textContent = 'NA ŻYWO';
+    el.blackoutDot.classList.add('tally-live');
+    el.blackoutTallyText.textContent = 'PHONECAM · NA ŻYWO';
+  } else if (tallyState === 'brb') {
+    el.tallyPill.textContent = 'BRB / PRYWATNOŚĆ';
+    el.blackoutDot.classList.add('tally-brb');
+    el.blackoutTallyText.textContent = 'PHONECAM · ZASŁONA BRB';
+  } else if (tallyState === 'frozen') {
+    el.tallyPill.textContent = 'ZAMROŻONO';
+    el.blackoutDot.classList.add('tally-frozen');
+    el.blackoutTallyText.textContent = 'PHONECAM · ZAMROŻONA KLATKA';
+  } else {
+    el.tallyPill.textContent = 'GOTOWY';
+    el.blackoutTallyText.textContent = 'PHONECAM · GOTOWY';
+  }
+}
+
+function resetAutoOledTimer() {
+  if (autoOledTimer) {
+    clearTimeout(autoOledTimer);
+    autoOledTimer = null;
+  }
+  if (!autoOledEnabled || !localStream) return;
+  autoOledTimer = window.setTimeout(() => {
+    if (autoOledEnabled && localStream) {
+      el.blackoutOverlay.classList.remove('hidden');
+    }
+  }, 15000);
 }
 
 function setState(label, kind = 'idle') {
@@ -123,7 +208,7 @@ function sendSignal(payload) {
 }
 
 function buildVideoConstraints(quality, facing, fpsMode = selectedFps) {
-  const p = QUALITY_PROFILES[quality];
+  const p = QUALITY_PROFILES[quality] || QUALITY_PROFILES['1080p'];
   const frameRate =
     fpsMode === 'unlocked'
       ? { ideal: 60, max: 120 }
@@ -144,9 +229,10 @@ function matchesExpectedRes(w, h, targetW, targetH) {
 }
 
 function updateQualityButtons() {
+  el.q4k.classList.toggle('active', selectedQuality === '4k');
   el.q1080.classList.toggle('active', selectedQuality === '1080p');
   el.q720.classList.toggle('active', selectedQuality === '720p');
-  el.hudQuality.textContent = selectedQuality;
+  el.hudQuality.textContent = selectedQuality.toUpperCase();
 }
 
 function updateFpsButtons() {
@@ -157,7 +243,7 @@ function updateFpsButtons() {
 }
 
 function updateTorchButton() {
-  el.btnTorch.textContent = torchEnabled ? 'Latarka: WŁ.' : 'Latarka: WYŁ.';
+  el.btnTorch.textContent = torchEnabled ? 'Latarka WŁ.' : 'Latarka';
   el.btnTorch.classList.toggle('active', torchEnabled);
   el.btnTorch.disabled = !localStream || selectedFacing !== 'environment';
   el.fsBtnTorch.textContent = torchEnabled ? 'Latarka WŁ.' : 'Latarka';
@@ -197,7 +283,6 @@ function renderZoomControls() {
   el.hudZoom.textContent = `${currentZoom.toFixed(1)}×`;
   el.teleZoom.textContent = `${currentZoom.toFixed(1)}×`;
 
-  // Dynamically build lens preset pills adapted to this iPhone lens's real hardware range
   const candidates = [0.5, 1, 2, 3, 5, 8];
   const presets = candidates.filter((v) => v >= minZ - 0.05 && v <= maxZ + 0.05);
   if (presets.length === 0) presets.push(Number(minZ.toFixed(1)), Number(maxZ.toFixed(1)));
@@ -294,9 +379,16 @@ async function acquireWakeLock() {
   try {
     if ('wakeLock' in navigator) {
       wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => {
+        wakeLock = null;
+        if (localStream && document.visibilityState === 'visible') {
+          setTimeout(acquireWakeLock, 500);
+        }
+      });
+      logDiag('Aktywowano Screen Wake Lock (ekran nie wyłączy się podczas transmisji).');
     }
   } catch {
-    // Optional on iOS versions without Wake Lock support
+    // Optional on older iOS versions
   }
 }
 
@@ -309,8 +401,30 @@ async function releaseWakeLock() {
   } catch {}
 }
 
+function applyCodecPreference(pc) {
+  if (!preferredCodec || preferredCodec === 'auto') return;
+  if (typeof RTCRtpSender === 'undefined' || !RTCRtpSender.getCapabilities) return;
+  try {
+    const caps = RTCRtpSender.getCapabilities('video');
+    if (!caps || !caps.codecs) return;
+    const wanted = `video/${preferredCodec.toLowerCase()}`;
+    const preferred = caps.codecs.filter((c) => c.mimeType.toLowerCase() === wanted);
+    const others = caps.codecs.filter((c) => c.mimeType.toLowerCase() !== wanted);
+    if (preferred.length === 0) return;
+    for (const t of pc.getTransceivers()) {
+      if (t.sender && t.sender.track && t.sender.track.kind === 'video' && typeof t.setCodecPreferences === 'function') {
+        t.setCodecPreferences([...preferred, ...others]);
+        logDiag(`Ustawiono preferowany kodek wideo: ${preferredCodec.toUpperCase()}`);
+      }
+    }
+  } catch (e) {
+    logDiag(`Uwaga setCodecPreferences: ${e?.message || e}`);
+  }
+}
+
 async function applyBitratePreference(pc) {
-  const targetBitrate = QUALITY_PROFILES[selectedQuality].bitrates[selectedFps] || 5_500_000;
+  const defaultBr = (QUALITY_PROFILES[selectedQuality]?.bitrates?.[selectedFps]) || 6_000_000;
+  const targetBitrate = targetBitrateMbps > 0 ? targetBitrateMbps * 1_000_000 : defaultBr;
   const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
   if (!sender || !sender.getParameters || !sender.setParameters) return;
   try {
@@ -401,10 +515,10 @@ function reportTrackSettings() {
   el.teleZoom.textContent = `${actualZoom.toFixed(1)}×`;
   el.hudZoom.textContent = `${actualZoom.toFixed(1)}×`;
 
-  const target = QUALITY_PROFILES[selectedQuality];
+  const target = QUALITY_PROFILES[selectedQuality] || QUALITY_PROFILES['1080p'];
   let warning = null;
   if (w && h && !matchesExpectedRes(w, h, target.width, target.height)) {
-    warning = `Wybrano ${selectedQuality} (${target.width}×${target.height}), ale Safari zwróciło ${w}×${h}.`;
+    warning = `Wybrano ${selectedQuality.toUpperCase()} (${target.width}×${target.height}), ale Safari zwróciło ${w}×${h}.`;
   }
   setWarning(warning);
 
@@ -422,7 +536,6 @@ function reportTrackSettings() {
 }
 
 async function openCameraStream() {
-  // Strictly NO audio per PhoneCam v1.1 spec
   const constraints = {
     video: buildVideoConstraints(selectedQuality, selectedFacing),
     audio: false,
@@ -439,11 +552,6 @@ async function openCameraStream() {
   return stream;
 }
 
-/**
- * Safely stops the current iPhone camera BEFORE opening a new one (iOS hardware only allows
- * one active camera capture at a time), then swaps the track across all active WebRTC peers
- * via RTCRtpSender.replaceTrack() without closing the WebSocket or losing the pairing session.
- */
 async function switchCameraStreamSafely() {
   isSwitchingTrack = true;
   try {
@@ -453,7 +561,6 @@ async function switchCameraStreamSafely() {
       }
       localStream = null;
       el.video.srcObject = null;
-      // Give iOS AVFoundation a brief moment to release the camera sensor before reopening
       await new Promise((r) => setTimeout(r, 140));
     }
 
@@ -499,7 +606,7 @@ async function changeQuality(nextQuality, notifyServer) {
     await track.applyConstraints(constraints);
     await new Promise((r) => setTimeout(r, 250));
     const s = track.getSettings ? track.getSettings() : {};
-    const target = QUALITY_PROFILES[selectedQuality];
+    const target = QUALITY_PROFILES[selectedQuality] || QUALITY_PROFILES['1080p'];
     if (matchesExpectedRes(s.width, s.height, target.width, target.height)) {
       for (const pc of peers.values()) {
         await applyBitratePreference(pc);
@@ -541,7 +648,6 @@ async function createPeerForReceiver(receiverId, kind) {
   closePeer(receiverId);
   if (!localStream) return;
 
-  // Direct LAN WebRTC — zero mandatory external STUN/TURN per PhoneCam v1.1 spec
   const pc = new RTCPeerConnection({ iceServers: [] });
   peers.set(receiverId, pc);
 
@@ -549,6 +655,7 @@ async function createPeerForReceiver(receiverId, kind) {
   if (videoTrack) {
     pc.addTrack(videoTrack, localStream);
   }
+  applyCodecPreference(pc);
 
   pc.onicecandidate = (ev) => {
     if (ev.candidate) {
@@ -592,9 +699,7 @@ async function createPeerForReceiver(receiverId, kind) {
 function closePeer(receiverId) {
   const existing = peers.get(receiverId);
   if (existing) {
-    try {
-      existing.close();
-    } catch {}
+    try { existing.close(); } catch {}
     peers.delete(receiverId);
   }
 }
@@ -617,38 +722,40 @@ function connectSignaling(code) {
 
   ws = new WebSocket(wsUrl);
   ws.onopen = () => {
-    const ua = navigator.userAgent.includes('iPhone') ? 'iPhone Safari' : 'Przeglądarka mobilna';
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone;
+    const ua = navigator.userAgent.includes('iPhone')
+      ? (isStandalone ? 'iPhone PWA' : 'iPhone Safari')
+      : 'Przeglądarka mobilna';
     const savedToken = getSavedToken();
+    const trustedToken = getTrustedToken();
     if (savedToken) {
       logDiag('Używam zapisanego tokena sesji do ponownego połączenia...');
-      sendSignal({
-        type: 'reconnect_request',
-        token: savedToken,
-        device_label: ua,
-      });
+      sendSignal({ type: 'reconnect_request', token: savedToken, device_label: ua });
+    } else if (trustedToken) {
+      logDiag('Używam zapamiętanego zaufanego urządzenia (1-klik bez QR)...');
+      sendSignal({ type: 'trusted_pair_request', trusted_token: trustedToken, device_label: ua });
     } else {
       sendSignal({
         type: 'pair_request',
         code: code.trim().toUpperCase(),
         device_label: ua,
+        remember_device: Boolean(el.chkRememberDevice?.checked),
       });
     }
   };
 
   ws.onmessage = async (ev) => {
     let msg;
-    try {
-      msg = JSON.parse(ev.data);
-    } catch {
-      return;
-    }
+    try { msg = JSON.parse(ev.data); } catch { return; }
 
     switch (msg.type) {
       case 'pair_accepted':
         reconnectAttempt = 0;
         sessionId = msg.session_id || null;
-        if (msg.token) {
-          saveToken(msg.token);
+        if (msg.token) saveToken(msg.token);
+        if (msg.trusted_token) {
+          saveTrustedToken(msg.trusted_token);
+          logDiag('Zapisano zaufane urządzenie — następne połączenia bez skanowania QR!');
         }
         if (msg.quality) {
           selectedQuality = msg.quality;
@@ -658,12 +765,20 @@ function connectSignaling(code) {
           selectedFps = msg.fps_mode;
           updateFpsButtons();
         }
+        if (typeof msg.target_bitrate_mbps === 'number') {
+          targetBitrateMbps = msg.target_bitrate_mbps;
+        }
+        if (msg.preferred_codec) {
+          preferredCodec = msg.preferred_codec;
+        }
+        setTallyState(msg.tally_state || 'standby');
         setState('Połączono', 'live');
         el.pairRow.classList.add('hidden');
-        logDiag('Parowanie zaakceptowane.');
+        logDiag(`Parowanie zaakceptowane (docelowy bitrate: ${targetBitrateMbps} Mbps, kodek: ${preferredCodec}).`);
         reportTrackSettings();
         if (statsTimer) clearInterval(statsTimer);
         statsTimer = window.setInterval(reportTrackSettings, 2000);
+        resetAutoOledTimer();
         break;
 
       case 'receiver_ready':
@@ -687,9 +802,7 @@ function connectSignaling(code) {
       case 'ice_candidate': {
         const pc = peers.get(msg.receiver_id);
         if (pc && msg.candidate) {
-          try {
-            await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
-          } catch {}
+          try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch {}
         }
         break;
       }
@@ -706,6 +819,27 @@ function connectSignaling(code) {
         }
         break;
 
+      case 'bitrate_changed':
+        if (typeof msg.target_bitrate_mbps === 'number') {
+          targetBitrateMbps = msg.target_bitrate_mbps;
+          logDiag(`Zmieniono docelowy bitrate na ${targetBitrateMbps} Mbps.`);
+          for (const pc of peers.values()) {
+            await applyBitratePreference(pc);
+          }
+        }
+        break;
+
+      case 'codec_changed':
+        if (msg.preferred_codec) {
+          preferredCodec = msg.preferred_codec;
+          logDiag(`Ustawiono preferowany kodek na ${preferredCodec.toUpperCase()} (zostanie użyty przy kolejnej negocjacji).`);
+        }
+        break;
+
+      case 'tally_state':
+        setTallyState(msg.state || 'standby');
+        break;
+
       case 'torch_changed':
         if (typeof msg.enabled === 'boolean' && msg.enabled !== torchEnabled) {
           await applyTorch(msg.enabled, false);
@@ -713,7 +847,6 @@ function connectSignaling(code) {
         break;
 
       case 'camera_switch':
-        // Zmiana aparatu jest sterowana wyłącznie po stronie telefonu (iOS Safari wymaga gestu użytkownika)
         break;
 
       case 'session_close':
@@ -725,11 +858,33 @@ function connectSignaling(code) {
       case 'error':
         logDiag(`Błąd serwera [${msg.code}]: ${msg.message}`);
         if (msg.code === 'TOKEN_EXPIRED') {
-          // Saved token was revoked (e.g. PC restarted or clicked New Code): clear it and try pairing code if entered
           saveToken('');
+          const trustedToken = getTrustedToken();
+          if (trustedToken && ws && ws.readyState === WebSocket.OPEN) {
+            sendSignal({ type: 'trusted_pair_request', trusted_token: trustedToken, device_label: 'iPhone Safari' });
+            break;
+          }
           const fallbackCode = el.pairCode.value.trim().toUpperCase();
           if (fallbackCode.length >= 4 && ws && ws.readyState === WebSocket.OPEN) {
-            sendSignal({ type: 'pair_request', code: fallbackCode, device_label: 'iPhone Safari' });
+            sendSignal({
+              type: 'pair_request',
+              code: fallbackCode,
+              device_label: 'iPhone Safari',
+              remember_device: Boolean(el.chkRememberDevice?.checked),
+            });
+            break;
+          }
+        }
+        if (msg.code === 'TRUSTED_TOKEN_REVOKED') {
+          saveTrustedToken('');
+          const fallbackCode = el.pairCode.value.trim().toUpperCase();
+          if (fallbackCode.length >= 4 && ws && ws.readyState === WebSocket.OPEN) {
+            sendSignal({
+              type: 'pair_request',
+              code: fallbackCode,
+              device_label: 'iPhone Safari',
+              remember_device: Boolean(el.chkRememberDevice?.checked),
+            });
             break;
           }
         }
@@ -739,7 +894,8 @@ function connectSignaling(code) {
           msg.code === 'INVALID_CODE' ||
           msg.code === 'CODE_EXPIRED' ||
           msg.code === 'SESSION_ACTIVE' ||
-          msg.code === 'TOKEN_EXPIRED'
+          msg.code === 'TOKEN_EXPIRED' ||
+          msg.code === 'TRUSTED_TOKEN_REVOKED'
         ) {
           saveToken('');
           el.pairRow.classList.remove('hidden');
@@ -755,7 +911,12 @@ function connectSignaling(code) {
 
   ws.onclose = () => {
     ws = null;
-    if (localStream && !userStopped && getSavedToken() && reconnectAttempt < MAX_RECONNECT_ATTEMPTS) {
+    if (
+      localStream &&
+      !userStopped &&
+      (getSavedToken() || getTrustedToken()) &&
+      reconnectAttempt < MAX_RECONNECT_ATTEMPTS
+    ) {
       closeAllPeers();
       reconnectAttempt += 1;
       const delayMs = Math.min(8000, 1000 + reconnectAttempt * 800);
@@ -779,7 +940,8 @@ function connectSignaling(code) {
 async function startCameraAndPair() {
   const code = el.pairCode.value.trim().toUpperCase();
   const savedToken = getSavedToken();
-  if (!savedToken && code.length < 4) {
+  const trustedToken = getTrustedToken();
+  if (!savedToken && !trustedToken && code.length < 4) {
     setWarning('Wpisz 6-znakowy kod parowania z ekranu komputera lub zeskanuj nowy kod QR.');
     el.pairRow.classList.remove('hidden');
     return;
@@ -794,15 +956,14 @@ async function startCameraAndPair() {
   try {
     localStream = await openCameraStream();
     el.video.srcObject = localStream;
-    try {
-      await el.video.play();
-    } catch (playErr) {
+    try { await el.video.play(); } catch (playErr) {
       logDiag(`Uwaga video.play(): ${playErr?.message || playErr}`);
     }
     el.idleOverlay.classList.add('hidden');
     el.btnStop.disabled = false;
     updateTorchButton();
     syncZoomCapabilitiesFromTrack();
+    setTallyState('standby');
     await acquireWakeLock();
     reportTrackSettings();
     connectSignaling(code);
@@ -817,23 +978,15 @@ async function startCameraAndPair() {
 function stopAll(reason = 'Zatrzymano przez użytkownika', notify = true) {
   userStopped = true;
   reconnectAttempt = 0;
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-  if (statsTimer) {
-    clearInterval(statsTimer);
-    statsTimer = null;
-  }
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (autoOledTimer) { clearTimeout(autoOledTimer); autoOledTimer = null; }
+  if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
   if (notify && ws && ws.readyState === WebSocket.OPEN) {
     sendSignal({ type: 'session_close', reason });
   }
   closeAllPeers();
   if (ws) {
-    try {
-      ws.onclose = null;
-      ws.close();
-    } catch {}
+    try { ws.onclose = null; ws.close(); } catch {}
     ws = null;
   }
   if (localStream) {
@@ -849,7 +1002,8 @@ function stopAll(reason = 'Zatrzymano przez użytkownika', notify = true) {
   el.btnStop.disabled = true;
   torchEnabled = false;
   updateTorchButton();
-  el.pairRow.classList.remove('hidden');
+  setTallyState('standby');
+  refreshTrustedUI();
   setState('Rozłączono', 'idle');
   el.teleRes.textContent = '—';
   el.teleFps.textContent = '—';
@@ -858,6 +1012,7 @@ function stopAll(reason = 'Zatrzymano przez użytkownika', notify = true) {
   currentZoom = 1.0;
   renderZoomControls();
   if (isFullscreen) setFullscreenMode(false);
+  el.blackoutOverlay.classList.add('hidden');
   releaseWakeLock();
 }
 
@@ -878,20 +1033,43 @@ function init() {
     el.btnStart.disabled = true;
   }
 
+  // Show PWA hint in normal Safari (hidden once installed as standalone PWA)
+  const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone;
+  if (!isStandalone && /iPhone|iPad/i.test(navigator.userAgent)) {
+    el.pwaTip.classList.remove('hidden');
+  }
+
   const params = new URLSearchParams(window.location.search);
   const pairFromQr = params.get('pair');
   if (pairFromQr) {
     el.pairCode.value = pairFromQr.toUpperCase();
   }
+  refreshTrustedUI();
+
+  el.btnForgetTrusted.addEventListener('click', () => {
+    saveTrustedToken('');
+    el.pairRow.classList.remove('hidden');
+  });
 
   el.btnStart.addEventListener('click', startCameraAndPair);
   el.btnStop.addEventListener('click', () => stopAll('Przycisk Zatrzymaj kamerę', true));
+  el.q4k.addEventListener('click', () => changeQuality('4k', true));
   el.q1080.addEventListener('click', () => changeQuality('1080p', true));
   el.q720.addEventListener('click', () => changeQuality('720p', true));
   el.fps30.addEventListener('click', () => changeFps('30', true));
   el.fps60.addEventListener('click', () => changeFps('60', true));
   el.fpsMax.addEventListener('click', () => changeFps('unlocked', true));
   el.btnTorch.addEventListener('click', () => applyTorch(!torchEnabled, true));
+  el.btnGrid.addEventListener('click', () => {
+    gridEnabled = !gridEnabled;
+    el.btnGrid.classList.toggle('active', gridEnabled);
+    el.gridOverlay.classList.toggle('hidden', !gridEnabled);
+  });
+  el.chkAutoOled.addEventListener('change', () => {
+    autoOledEnabled = el.chkAutoOled.checked;
+    resetAutoOledTimer();
+  });
+
   el.camRear.addEventListener('click', () => {
     torchEnabled = false;
     changeFacing('environment', true).then(updateTorchButton);
@@ -925,24 +1103,21 @@ function init() {
     el.blackoutOverlay.classList.remove('hidden');
   });
 
-  // Tap video in fullscreen to toggle floating HUD cleanly
   el.video.addEventListener('click', () => {
-    if (isFullscreen) {
-      el.viewport.classList.toggle('hud-hidden');
-    }
+    if (isFullscreen) el.viewport.classList.toggle('hud-hidden');
+    resetAutoOledTimer();
   });
 
-  // Hardware Zoom sliders (normal + fullscreen)
   el.zoomSlider.addEventListener('input', (e) => applyHardwareZoom(Number(e.target.value)));
   el.fsZoomSlider.addEventListener('input', (e) => {
     e.stopPropagation();
     applyHardwareZoom(Number(e.target.value));
   });
 
-  // Native two-finger pinch-to-zoom directly on the iPhone viewfinder
   let pinchStartDist = 0;
   let pinchStartZoom = 1.0;
   el.viewport.addEventListener('touchstart', (e) => {
+    resetAutoOledTimer();
     if (e.touches.length === 2 && zoomCap) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
@@ -960,7 +1135,6 @@ function init() {
     }
   }, { passive: false });
 
-  // OLED Blackout mode (double-tap anywhere to wake screen while camera streams at 60 FPS)
   let lastTapMs = 0;
   el.btnBlackout.addEventListener('click', () => el.blackoutOverlay.classList.remove('hidden'));
   el.blackoutOverlay.addEventListener('click', () => {
@@ -968,23 +1142,26 @@ function init() {
     if (now - lastTapMs < 450) {
       el.blackoutOverlay.classList.add('hidden');
       lastTapMs = 0;
+      resetAutoOledTimer();
     } else {
       lastTapMs = now;
     }
   });
 
+  document.addEventListener('touchstart', resetAutoOledTimer, { passive: true });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && localStream) {
       acquireWakeLock();
     }
   });
   window.addEventListener('online', () => {
-    if (localStream && !userStopped && (!ws || ws.readyState !== WebSocket.OPEN) && getSavedToken()) {
+    if (localStream && !userStopped && (!ws || ws.readyState !== WebSocket.OPEN) && (getSavedToken() || getTrustedToken())) {
       logDiag('Sieć Wi-Fi wróciła — natychmiastowe wznawianie połączenia...');
       connectSignaling(el.pairCode.value);
     }
   });
 
+  updateQualityButtons();
   updateFpsButtons();
   updateTorchButton();
   renderZoomControls();

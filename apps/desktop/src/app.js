@@ -7,12 +7,19 @@ let localEffects = {
   rotation: 0,
   zoom: 1.0,
   fill_crop: true,
+  aspect_mode: '16:9',
   pan_x: 0,
   pan_y: 0,
   brightness: 100,
   contrast: 100,
   saturation: 100,
   warmth: 0,
+  gamma: 100,
+  sharpen: 0,
+  vignette: 0,
+  portrait_blur: 0,
+  grid_overlay: false,
+  use_custom_brb: false,
   preset: 'natural',
   privacy_mode: false,
   freeze_frame: false,
@@ -23,6 +30,8 @@ let langHydrated = false;
 let wizardPrompted = false;
 let currentLang = 'pl';
 let effectsSaveTimer = null;
+const fpsHistory = [];
+let detectedUsbIp = null;
 
 const I18N = {
   pl: {
@@ -31,19 +40,24 @@ const I18N = {
     tab_obs: 'Kamera Win i OBS',
     btn_wizard: 'Kreator',
     btn_updates: 'Aktualizacje',
-    lbl_pan_x: 'Kadr Poziom (Pan X)',
-    lbl_pan_y: 'Kadr Pion (Pan Y)',
+    lbl_pan_x: 'Pan X',
+    lbl_pan_y: 'Pan Y',
     lbl_brightness: 'Jasność',
     lbl_contrast: 'Kontrast',
     lbl_saturation: 'Nasycenie',
     lbl_warmth: 'Temperatura',
+    lbl_gamma: 'Ekspozycja',
+    lbl_sharpen: 'Ostrość',
+    lbl_vignette: 'Winieta',
+    lbl_blur: 'Blur tła',
     btn_save_preset: 'Zapisz preset',
+    trusted_title: 'Zaufane urządzenia iPhone (1-klik PWA bez QR)',
     set_pause_obs: 'Wstrzymaj podgląd w oknie, gdy OBS jest aktywny',
     set_tray: 'Minimalizuj do zasobnika (System Tray) przy zamknięciu okna',
     set_startup: 'Uruchamiaj PhoneCam automatycznie z Windows',
     set_quit: 'Zamknij całkowicie aplikację i proces w tle',
     btn_quit: 'Zakończ PhoneCam',
-    wiz_title: 'Kreator pierwszego uruchomienia PhoneCam v1.0',
+    wiz_title: 'Kreator pierwszego uruchomienia PhoneCam v1.1',
     wiz_sub: '3 szybkie kroki, aby uruchomić bezprzewodową kamerę iPhone w Windows 11.',
     wiz_s1_title: 'Sieć lokalna i zapora Windows',
     wiz_s1_btn: 'Napraw sieć i zaporę (UAC)',
@@ -60,19 +74,24 @@ const I18N = {
     tab_obs: 'Win Cam & OBS',
     btn_wizard: 'Setup Wizard',
     btn_updates: 'Updates',
-    lbl_pan_x: 'Frame Pan X',
-    lbl_pan_y: 'Frame Pan Y',
+    lbl_pan_x: 'Pan X',
+    lbl_pan_y: 'Pan Y',
     lbl_brightness: 'Brightness',
     lbl_contrast: 'Contrast',
     lbl_saturation: 'Saturation',
     lbl_warmth: 'Warmth',
+    lbl_gamma: 'Exposure',
+    lbl_sharpen: 'Sharpen',
+    lbl_vignette: 'Vignette',
+    lbl_blur: 'Bg Blur',
     btn_save_preset: 'Save Preset',
+    trusted_title: 'Trusted iPhone Devices (1-Tap PWA without QR)',
     set_pause_obs: 'Pause window preview when OBS is active',
     set_tray: 'Minimize to System Tray when closing window',
     set_startup: 'Launch PhoneCam automatically with Windows',
     set_quit: 'Quit PhoneCam completely (stop background server)',
     btn_quit: 'Quit PhoneCam',
-    wiz_title: 'PhoneCam v1.0 First-Run Setup Wizard',
+    wiz_title: 'PhoneCam v1.1 First-Run Setup Wizard',
     wiz_sub: '3 quick steps to start your wireless iPhone camera on Windows 11.',
     wiz_s1_title: 'Local Network & Windows Firewall',
     wiz_s1_btn: 'Fix Network & Firewall (UAC)',
@@ -205,6 +224,25 @@ function syncReceiverFrame() {
   }
 }
 
+function renderSparkline() {
+  const poly = $('fpsSparkPath');
+  if (!poly) return;
+  if (fpsHistory.length < 2) {
+    poly.setAttribute('points', '0,24 120,24');
+    return;
+  }
+  const maxFps = Math.max(60, ...fpsHistory);
+  const stepX = 120 / (fpsHistory.length - 1);
+  const pts = fpsHistory
+    .map((v, i) => {
+      const x = (i * stepX).toFixed(1);
+      const y = (24 - Math.min(22, (v / maxFps) * 22)).toFixed(1);
+      return `${x},${y}`;
+    })
+    .join(' ');
+  poly.setAttribute('points', pts);
+}
+
 function renderTelemetry() {
   const pStats = state?.signaling?.phone_stats;
   const connected = Boolean(state?.signaling?.phone_connected);
@@ -215,6 +253,8 @@ function renderTelemetry() {
     $('mBitrate').textContent = '—';
     $('mTransport').textContent = 'Rozłączono';
     $('streamWarning').classList.add('hidden');
+    fpsHistory.length = 0;
+    renderSparkline();
     return;
   }
 
@@ -222,14 +262,23 @@ function renderTelemetry() {
   const h = receiverTelemetry.height || pStats?.height || 0;
   const fps = receiverTelemetry.fps || pStats?.fps || 0;
   const dropped = receiverTelemetry.framesDropped || 0;
+  const codec = receiverTelemetry.codec && receiverTelemetry.codec !== '—' ? ` · ${receiverTelemetry.codec}` : '';
+  const rtt = typeof receiverTelemetry.rttMs === 'number' ? ` · ${receiverTelemetry.rttMs} ms` : '';
+
   $('mRes').textContent = w && h ? `${w}×${h}` : 'Negocjacja...';
   $('mFps').textContent = fps ? `${Number(fps).toFixed(1)} FPS${dropped > 0 ? ` (${dropped} drop)` : ''}` : '—';
   $('mBitrate').textContent =
-    receiverTelemetry.bitrateMbps > 0 ? `${receiverTelemetry.bitrateMbps.toFixed(2)} Mbps` : '—';
+    receiverTelemetry.bitrateMbps > 0 ? `${receiverTelemetry.bitrateMbps.toFixed(2)} Mbps${codec}` : (codec ? codec.slice(3) : '—');
   $('mTransport').textContent =
     receiverTelemetry.candidateType !== '—'
-      ? receiverTelemetry.candidateType
+      ? `${receiverTelemetry.candidateType}${rtt}`
       : `ICE: ${receiverTelemetry.iceState}`;
+
+  if (fps > 0) {
+    fpsHistory.push(Number(fps));
+    if (fpsHistory.length > 30) fpsHistory.shift();
+    renderSparkline();
+  }
 
   if (pStats?.warning) {
     $('streamWarning').textContent = pStats.warning;
@@ -354,9 +403,51 @@ function renderNetworkSection() {
     for (const iface of net.interfaces) {
       const opt = document.createElement('option');
       opt.value = iface.ip;
-      opt.textContent = `${iface.alias} — ${iface.ip}`;
+      opt.textContent = `${iface.is_usb_tethering ? '[USB Apple] ' : ''}${iface.alias} — ${iface.ip}`;
       opt.selected = iface.ip === currentVal;
       sel.appendChild(opt);
+    }
+  }
+
+  // USB Apple Ethernet detection banner (ultra-low latency wired mode!)
+  const usbIface = (net.interfaces || []).find((i) => i.is_usb_tethering);
+  if (usbIface && usbIface.ip !== currentVal) {
+    detectedUsbIp = usbIface.ip;
+    $('usbBannerLabel').textContent = `Wykryto połączenie po kablu USB Apple (${usbIface.alias}: ${usbIface.ip}) — ultra-niskie opóźnienie`;
+    $('usbBanner').classList.remove('hidden');
+  } else {
+    detectedUsbIp = null;
+    $('usbBanner').classList.add('hidden');
+  }
+
+  // Trusted iPhone devices (1-tap PWA without QR)
+  const trustedHost = $('trustedDevicesList');
+  if (trustedHost) {
+    const devs = state.config.trusted_devices || [];
+    trustedHost.innerHTML = '';
+    if (devs.length === 0) {
+      const emp = document.createElement('div');
+      emp.className = 'trusted-empty';
+      emp.textContent = 'Brak zapamiętanych urządzeń. Podczas skanowania QR zaznacz na iPhonie „Zapamiętaj ten iPhone”.';
+      trustedHost.appendChild(emp);
+    } else {
+      for (const dev of devs) {
+        const row = document.createElement('div');
+        row.className = 'setting-row';
+        row.innerHTML = `
+          <div class="setting-info">
+            <div class="setting-title">${dev.label}</div>
+            <div class="setting-desc">ID: <code>${dev.id}</code> · Token SHA-256: <code>${(dev.token_hash || '').slice(0, 14)}…</code></div>
+          </div>
+          <button type="button" class="btn btn-sm btn-danger">Odwołaj</button>
+        `;
+        row.querySelector('button').addEventListener('click', async () => {
+          await api('/api/trusted/revoke', { method: 'POST', body: JSON.stringify({ id: dev.id }) });
+          await refreshState(false);
+          showToast(`Odwołano zaufane urządzenie „${dev.label}”.`);
+        });
+        trustedHost.appendChild(row);
+      }
     }
   }
 
@@ -365,10 +456,24 @@ function renderNetworkSection() {
   $('toggleMinimizeTray').checked = Boolean(state.config.minimize_to_tray);
   $('toggleStartup').checked = Boolean(state.config.launch_at_startup);
 
-  // Sync wizard modal status & QR codes
+  // Sync wizard modal status, live CA onboarding detector & QR codes
   $('wizNetStatus').textContent = hasWarnings
     ? net.warnings.join(' ')
     : (currentLang === 'en' ? 'Network & Firewall are ready!' : 'Sieć prywatna i reguła zapory są gotowe!');
+  if (state.onboarding) {
+    const dl = Boolean(state.onboarding.ca_profile_downloaded);
+    const tlsOk = Boolean(state.onboarding.https_phone_verified);
+    const dlEl = $('wizCaDlBadge');
+    const tlsEl = $('wizHttpsBadge');
+    if (dlEl) {
+      dlEl.textContent = dl ? '1. Profil .mobileconfig pobrany! Włącz zaufanie w Ustawieniach iOS' : '1. Pobieranie profilu: oczekuje';
+      dlEl.className = `status-tag ${dl ? 'ok' : ''}`;
+    }
+    if (tlsEl) {
+      tlsEl.textContent = tlsOk ? '2. Zaufanie TLS (HTTPS): ZWERYFIKOWANE!' : '2. Zaufanie TLS (HTTPS): oczekuje';
+      tlsEl.className = `status-tag ${tlsOk ? 'ok' : (dl ? 'warn' : '')}`;
+    }
+  }
   $('wizCaQr').innerHTML = state.qr.ca_svg;
   $('wizCaUrl').textContent = state.urls.ca_setup_ip_url;
   $('wizPairQr').innerHTML = state.qr.pair_svg;
@@ -419,12 +524,24 @@ function renderState() {
   obsTabBadge.className = `status-tag ${sig.obs_connected ? 'ok' : ''}`;
   $('obsUrlInput').value = state.urls.obs_receiver_url;
 
-  // Quality, FPS & phone-only facing readout
+  // Quality, FPS, Bitrate, Codec & phone-only facing readout
+  $('btnQ4k').classList.toggle('active', sig.quality === '4k');
   $('btnQ1080').classList.toggle('active', sig.quality === '1080p');
   $('btnQ720').classList.toggle('active', sig.quality === '720p');
   $('btnFps30').classList.toggle('active', sig.fps_mode === '30');
   $('btnFps60').classList.toggle('active', sig.fps_mode === '60');
   $('btnFpsMax').classList.toggle('active', sig.fps_mode === 'unlocked');
+
+  const brSel = $('selectBitrate');
+  if (brSel && state.config.target_bitrate_mbps && document.activeElement !== brSel) {
+    brSel.value = String(state.config.target_bitrate_mbps);
+  }
+  const codecSel = $('selectCodec');
+  if (codecSel && state.config.preferred_codec && document.activeElement !== codecSel) {
+    codecSel.value = state.config.preferred_codec;
+  }
+  $('btnClearBrb').classList.toggle('hidden', !state.has_custom_brb_image);
+  $('btnUploadBrb').classList.toggle('btn-toggle-on', Boolean(state.has_custom_brb_image && localEffects.use_custom_brb));
 
   const reportedFacing = sig.phone_stats?.facing || sig.facing;
   const reportedZoom =
@@ -453,10 +570,20 @@ function renderState() {
   torchBtn.classList.toggle('btn-toggle-on', Boolean(sig.torch_enabled));
   torchBtn.textContent = sig.torch_enabled ? 'Latarka: WŁ.' : 'Latarka LED';
 
-  if (!effectsHydrated && state.config.effects) {
-    localEffects = { ...localEffects, ...state.config.effects };
-    effectsHydrated = true;
-    renderEffectsUi();
+  if (state.config.effects) {
+    if (!effectsHydrated) {
+      localEffects = { ...localEffects, ...state.config.effects };
+      effectsHydrated = true;
+      renderEffectsUi();
+    } else if (
+      localEffects.privacy_mode !== state.config.effects.privacy_mode ||
+      localEffects.freeze_frame !== state.config.effects.freeze_frame
+    ) {
+      // Sync live toggles initiated from Win32 System Tray or Global Hotkeys (Ctrl+Alt+P / F)
+      localEffects.privacy_mode = state.config.effects.privacy_mode;
+      localEffects.freeze_frame = state.config.effects.freeze_frame;
+      renderEffectsUi();
+    }
   }
 
   // Windows Virtual Camera status & controls
@@ -528,8 +655,12 @@ async function refreshState(refreshSystem = false) {
 function renderEffectsUi() {
   $('btnMirror').classList.toggle('btn-toggle-on', Boolean(localEffects.mirror));
   $('btnRotate').textContent = `Obrót: ${localEffects.rotation || 0}°`;
-  $('btnFillCrop').textContent = localEffects.fill_crop ? 'Kadr: Wypełnij 16:9' : 'Kadr: Dopasuj';
+  $('btnFillCrop').textContent = localEffects.fill_crop ? 'Kadr: Wypełnij' : 'Kadr: Dopasuj';
   $('btnFillCrop').classList.toggle('btn-toggle-on', Boolean(localEffects.fill_crop));
+  const isVert = localEffects.aspect_mode === '9:16';
+  $('btnAspectMode').textContent = isVert ? 'Format: 9:16 Pion' : 'Format: 16:9';
+  $('btnAspectMode').classList.toggle('btn-toggle-on', isVert);
+  $('btnGridOverlay').classList.toggle('btn-toggle-on', Boolean(localEffects.grid_overlay));
   $('btnPrivacy').classList.toggle('btn-toggle-warn', Boolean(localEffects.privacy_mode));
   $('btnPrivacy').textContent = localEffects.privacy_mode ? 'Prywatność: AKTYWNA' : 'Prywatność / BRB';
   $('btnFreeze').classList.toggle('btn-toggle-warn', Boolean(localEffects.freeze_frame));
@@ -551,6 +682,14 @@ function renderEffectsUi() {
   $('valSaturation').textContent = `${localEffects.saturation ?? 100}%`;
   $('rngWarmth').value = String(localEffects.warmth ?? 0);
   $('valWarmth').textContent = String(localEffects.warmth ?? 0);
+  $('rngGamma').value = String(localEffects.gamma ?? 100);
+  $('valGamma').textContent = `${localEffects.gamma ?? 100}%`;
+  $('rngSharpen').value = String(localEffects.sharpen ?? 0);
+  $('valSharpen').textContent = `${localEffects.sharpen ?? 0}%`;
+  $('rngVignette').value = String(localEffects.vignette ?? 0);
+  $('valVignette').textContent = `${localEffects.vignette ?? 0}%`;
+  $('rngPortraitBlur').value = String(localEffects.portrait_blur ?? 0);
+  $('valPortraitBlur').textContent = `${localEffects.portrait_blur ?? 0}%`;
 }
 
 function renderSavedPresets() {
@@ -684,6 +823,11 @@ function wireEvents() {
     syncReceiverFrame();
   });
 
+  $('btnQ4k').addEventListener('click', async () => {
+    await api('/api/camera/quality', { method: 'POST', body: JSON.stringify({ quality: '4k' }) });
+    await refreshState(false);
+    showToast('Ustawiono docelowy profil: 4K (2160p).');
+  });
   $('btnQ1080').addEventListener('click', async () => {
     await api('/api/camera/quality', { method: 'POST', body: JSON.stringify({ quality: '1080p' }) });
     await refreshState(false);
@@ -691,6 +835,32 @@ function wireEvents() {
   $('btnQ720').addEventListener('click', async () => {
     await api('/api/camera/quality', { method: 'POST', body: JSON.stringify({ quality: '720p' }) });
     await refreshState(false);
+  });
+
+  $('selectBitrate').addEventListener('change', async (ev) => {
+    const mbps = Number(ev.target.value);
+    await api('/api/camera/bitrate', { method: 'POST', body: JSON.stringify({ target_bitrate_mbps: mbps }) });
+    await refreshState(false);
+    showToast(`Ustawiono docelowy bitrate wideo: ${mbps} Mbps.`);
+  });
+  $('selectCodec').addEventListener('change', async (ev) => {
+    const codec = ev.target.value;
+    await api('/api/camera/codec', { method: 'POST', body: JSON.stringify({ preferred_codec: codec }) });
+    await refreshState(false);
+    showToast(`Preferowany kodek: ${codec.toUpperCase()}.`);
+  });
+
+  $('btnSwitchUsb').addEventListener('click', async () => {
+    if (!detectedUsbIp) return;
+    await api('/api/config', { method: 'POST', body: JSON.stringify({ preferred_ip: detectedUsbIp }) });
+    await refreshState(true);
+    showToast(`Przełączono na połączenie po kablu USB (${detectedUsbIp}).`);
+  });
+
+  $('btnClearTrusted').addEventListener('click', async () => {
+    await api('/api/trusted/clear', { method: 'POST' });
+    await refreshState(false);
+    showToast('Odwołano dostęp wszystkich zapamiętanych iPhone\'ów.');
   });
 
   const setFps = async (fps_mode) => {
@@ -724,6 +894,41 @@ function wireEvents() {
     localEffects.fill_crop = !localEffects.fill_crop;
     pushEffects(true);
   });
+  $('btnAspectMode').addEventListener('click', () => {
+    localEffects.aspect_mode = localEffects.aspect_mode === '9:16' ? '16:9' : '9:16';
+    pushEffects(true);
+    showToast(localEffects.aspect_mode === '9:16' ? 'Tryb pionowy 9:16 (TikTok / Shorts / Reels).' : 'Tryb panoramiczny 16:9.');
+  });
+  $('btnGridOverlay').addEventListener('click', () => {
+    localEffects.grid_overlay = !localEffects.grid_overlay;
+    pushEffects(true);
+  });
+  $('btnUploadBrb').addEventListener('click', () => $('brbFileInput').click());
+  $('brbFileInput').addEventListener('change', async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    try {
+      const res = await fetch('/api/brb-image', { method: 'POST', body: file });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      localEffects.use_custom_brb = true;
+      const frame = $('receiverFrame');
+      if (frame && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: 'reload-brb-image' }, '*');
+      }
+      await refreshState(false);
+      showToast('Zapisano własny obrazek dla zasłony Prywatność / BRB!');
+    } catch (err) {
+      showToast(`Błąd wgrywania obrazka BRB: ${err.message}`);
+    } finally {
+      ev.target.value = '';
+    }
+  });
+  $('btnClearBrb').addEventListener('click', async () => {
+    await api('/api/brb-image/clear', { method: 'POST' });
+    localEffects.use_custom_brb = false;
+    await refreshState(false);
+    showToast('Przywrócono domyślną planszę Prywatność / BRB.');
+  });
   $('btnPrivacy').addEventListener('click', () => {
     localEffects.privacy_mode = !localEffects.privacy_mode;
     pushEffects(true);
@@ -745,12 +950,19 @@ function wireEvents() {
       rotation: 0,
       zoom: 1.0,
       fill_crop: true,
+      aspect_mode: '16:9',
       pan_x: 0,
       pan_y: 0,
       brightness: 100,
       contrast: 100,
       saturation: 100,
       warmth: 0,
+      gamma: 100,
+      sharpen: 0,
+      vignette: 0,
+      portrait_blur: 0,
+      grid_overlay: false,
+      use_custom_brb: Boolean(state?.has_custom_brb_image),
       preset: 'natural',
       privacy_mode: false,
       freeze_frame: false,
@@ -847,6 +1059,22 @@ function wireEvents() {
   });
   $('rngWarmth').addEventListener('input', (ev) => {
     localEffects.warmth = Number(ev.target.value);
+    pushEffects(false);
+  });
+  $('rngGamma').addEventListener('input', (ev) => {
+    localEffects.gamma = Number(ev.target.value);
+    pushEffects(false);
+  });
+  $('rngSharpen').addEventListener('input', (ev) => {
+    localEffects.sharpen = Number(ev.target.value);
+    pushEffects(false);
+  });
+  $('rngVignette').addEventListener('input', (ev) => {
+    localEffects.vignette = Number(ev.target.value);
+    pushEffects(false);
+  });
+  $('rngPortraitBlur').addEventListener('input', (ev) => {
+    localEffects.portrait_blur = Number(ev.target.value);
     pushEffects(false);
   });
 

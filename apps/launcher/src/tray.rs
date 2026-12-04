@@ -6,7 +6,10 @@ use tokio::sync::mpsc::UnboundedSender;
 #[derive(Debug, Clone, Copy)]
 pub enum TrayCommand {
     OpenWindow,
+    HideWindow,
     TogglePrivacy,
+    ToggleFreeze,
+    TriggerSnapshot,
     NewPairingCode,
     Quit,
 }
@@ -27,6 +30,7 @@ mod win32 {
 
     pub const WM_DESTROY: u32 = 0x0002;
     pub const WM_COMMAND: u32 = 0x0111;
+    pub const WM_HOTKEY: u32 = 0x0312;
     pub const WM_USER_TRAY: u32 = 0x0400 + 42;
     pub const WM_LBUTTONUP: u32 = 0x0202;
     pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
@@ -43,10 +47,24 @@ mod win32 {
     pub const TPM_RIGHTBUTTON: u32 = 0x0002;
     pub const TPM_BOTTOMALIGN: u32 = 0x0020;
 
+    pub const SW_HIDE: i32 = 0;
+    pub const SW_RESTORE: i32 = 9;
+
+    pub const MOD_ALT: u32 = 0x0001;
+    pub const MOD_CONTROL: u32 = 0x0002;
+    pub const MOD_NOREPEAT: u32 = 0x4000;
+
+    pub const HK_PRIVACY: i32 = 9001; // Ctrl+Alt+P
+    pub const HK_FREEZE: i32 = 9002;  // Ctrl+Alt+F
+    pub const HK_SNAPSHOT: i32 = 9003; // Ctrl+Alt+S
+
     pub const ID_OPEN: usize = 1001;
-    pub const ID_PRIVACY: usize = 1002;
-    pub const ID_NEW_CODE: usize = 1003;
-    pub const ID_QUIT: usize = 1004;
+    pub const ID_HIDE: usize = 1002;
+    pub const ID_PRIVACY: usize = 1003;
+    pub const ID_FREEZE: usize = 1004;
+    pub const ID_SNAPSHOT: usize = 1005;
+    pub const ID_NEW_CODE: usize = 1006;
+    pub const ID_QUIT: usize = 1007;
 
     #[repr(C)]
     pub struct Point {
@@ -119,7 +137,12 @@ mod win32 {
         pub fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> i32;
         pub fn LoadIconW(hInstance: Hinstance, lpIconName: *const u16) -> Hicon;
         pub fn CreatePopupMenu() -> Hmenu;
-        pub fn AppendMenuW(hMenu: Hmenu, uFlags: u32, uIDNewItem: usize, lpNewItem: *const u16) -> i32;
+        pub fn AppendMenuW(
+            hMenu: Hmenu,
+            uFlags: u32,
+            uIDNewItem: usize,
+            lpNewItem: *const u16,
+        ) -> i32;
         pub fn TrackPopupMenu(
             hMenu: Hmenu,
             uFlags: u32,
@@ -132,6 +155,14 @@ mod win32 {
         pub fn DestroyMenu(hMenu: Hmenu) -> i32;
         pub fn GetCursorPos(lpPoint: *mut Point) -> i32;
         pub fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+        pub fn ShowWindow(hwnd: Hwnd, nCmdShow: i32) -> i32;
+        pub fn RegisterHotKey(hwnd: Hwnd, id: i32, fsModifiers: u32, vk: u32) -> i32;
+        pub fn UnregisterHotKey(hwnd: Hwnd, id: i32) -> i32;
+        pub fn EnumWindows(
+            lpEnumFunc: unsafe extern "system" fn(Hwnd, Lparam) -> i32,
+            lParam: Lparam,
+        ) -> i32;
+        pub fn GetWindowTextW(hwnd: Hwnd, lpString: *mut u16, nMaxCount: i32) -> i32;
     }
 
     #[link(name = "shell32")]
@@ -145,6 +176,48 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Finds a live PhoneCam app window by title and hides or restores it WITHOUT killing WebRTC/vcam!
+#[cfg(target_os = "windows")]
+pub fn set_app_window_visible(show: bool) -> bool {
+    struct SearchCtx {
+        show: bool,
+        found: bool,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: win32::Hwnd, lparam: win32::Lparam) -> i32 {
+        let ctx = unsafe { &mut *(lparam as *mut SearchCtx) };
+        let mut buf = [0u16; 256];
+        let len = unsafe { win32::GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            if title.starts_with("PhoneCam") && !title.contains("Tray") {
+                unsafe {
+                    if ctx.show {
+                        win32::ShowWindow(hwnd, win32::SW_RESTORE);
+                        win32::SetForegroundWindow(hwnd);
+                    } else {
+                        win32::ShowWindow(hwnd, win32::SW_HIDE);
+                    }
+                }
+                ctx.found = true;
+                return 0;
+            }
+        }
+        1
+    }
+
+    let mut ctx = SearchCtx { show, found: false };
+    unsafe {
+        win32::EnumWindows(enum_cb, (&mut ctx as *mut SearchCtx) as win32::Lparam);
+    }
+    ctx.found
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_app_window_visible(_show: bool) -> bool {
+    false
+}
+
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn tray_wnd_proc(
     hwnd: win32::Hwnd,
@@ -153,6 +226,23 @@ unsafe extern "system" fn tray_wnd_proc(
     lparam: win32::Lparam,
 ) -> win32::Lresult {
     match msg {
+        win32::WM_HOTKEY => {
+            if let Some(tx) = TRAY_TX.get() {
+                match wparam as i32 {
+                    win32::HK_PRIVACY => {
+                        let _ = tx.send(TrayCommand::TogglePrivacy);
+                    }
+                    win32::HK_FREEZE => {
+                        let _ = tx.send(TrayCommand::ToggleFreeze);
+                    }
+                    win32::HK_SNAPSHOT => {
+                        let _ = tx.send(TrayCommand::TriggerSnapshot);
+                    }
+                    _ => {}
+                }
+            }
+            0
+        }
         win32::WM_USER_TRAY => {
             let ev = (lparam as u32) & 0xFFFF;
             if ev == win32::WM_LBUTTONDBLCLK || ev == win32::WM_LBUTTONUP {
@@ -163,15 +253,42 @@ unsafe extern "system" fn tray_wnd_proc(
                 unsafe {
                     let menu = win32::CreatePopupMenu();
                     if !menu.is_null() {
-                        let open_s = to_wide("Otwórz PhoneCam");
-                        let priv_s = to_wide("Przełącz Prywatność / BRB");
+                        let open_s = to_wide("Otwórz / Pokaż PhoneCam");
+                        let hide_s = to_wide("Ukryj okno do zasobnika (kamera działa w tle)");
+                        let priv_s = to_wide("Przełącz Prywatność / BRB  (Ctrl+Alt+P)");
+                        let freeze_s = to_wide("Zamroź klatkę  (Ctrl+Alt+F)");
+                        let snap_s = to_wide("Zapisz zdjęcie PNG  (Ctrl+Alt+S)");
                         let code_s = to_wide("Nowy kod parowania QR");
                         let quit_s = to_wide("Zakończ PhoneCam");
 
                         win32::AppendMenuW(menu, win32::MF_STRING, win32::ID_OPEN, open_s.as_ptr());
-                        win32::AppendMenuW(menu, win32::MF_STRING, win32::ID_PRIVACY, priv_s.as_ptr());
-                        win32::AppendMenuW(menu, win32::MF_STRING, win32::ID_NEW_CODE, code_s.as_ptr());
+                        win32::AppendMenuW(menu, win32::MF_STRING, win32::ID_HIDE, hide_s.as_ptr());
                         win32::AppendMenuW(menu, win32::MF_SEPARATOR, 0, ptr::null());
+                        win32::AppendMenuW(
+                            menu,
+                            win32::MF_STRING,
+                            win32::ID_PRIVACY,
+                            priv_s.as_ptr(),
+                        );
+                        win32::AppendMenuW(
+                            menu,
+                            win32::MF_STRING,
+                            win32::ID_FREEZE,
+                            freeze_s.as_ptr(),
+                        );
+                        win32::AppendMenuW(
+                            menu,
+                            win32::MF_STRING,
+                            win32::ID_SNAPSHOT,
+                            snap_s.as_ptr(),
+                        );
+                        win32::AppendMenuW(menu, win32::MF_SEPARATOR, 0, ptr::null());
+                        win32::AppendMenuW(
+                            menu,
+                            win32::MF_STRING,
+                            win32::ID_NEW_CODE,
+                            code_s.as_ptr(),
+                        );
                         win32::AppendMenuW(menu, win32::MF_STRING, win32::ID_QUIT, quit_s.as_ptr());
 
                         let mut pt = win32::Point { x: 0, y: 0 };
@@ -196,10 +313,27 @@ unsafe extern "system" fn tray_wnd_proc(
             let id = wparam & 0xFFFF;
             if let Some(tx) = TRAY_TX.get() {
                 match id {
-                    win32::ID_OPEN => { let _ = tx.send(TrayCommand::OpenWindow); }
-                    win32::ID_PRIVACY => { let _ = tx.send(TrayCommand::TogglePrivacy); }
-                    win32::ID_NEW_CODE => { let _ = tx.send(TrayCommand::NewPairingCode); }
-                    win32::ID_QUIT => { let _ = tx.send(TrayCommand::Quit); }
+                    win32::ID_OPEN => {
+                        let _ = tx.send(TrayCommand::OpenWindow);
+                    }
+                    win32::ID_HIDE => {
+                        let _ = tx.send(TrayCommand::HideWindow);
+                    }
+                    win32::ID_PRIVACY => {
+                        let _ = tx.send(TrayCommand::TogglePrivacy);
+                    }
+                    win32::ID_FREEZE => {
+                        let _ = tx.send(TrayCommand::ToggleFreeze);
+                    }
+                    win32::ID_SNAPSHOT => {
+                        let _ = tx.send(TrayCommand::TriggerSnapshot);
+                    }
+                    win32::ID_NEW_CODE => {
+                        let _ = tx.send(TrayCommand::NewPairingCode);
+                    }
+                    win32::ID_QUIT => {
+                        let _ = tx.send(TrayCommand::Quit);
+                    }
                     _ => {}
                 }
             }
@@ -229,7 +363,7 @@ impl TrayHandle {
     }
 }
 
-/// Spawns a dedicated Win32 thread hosting the PhoneCam System Tray icon & context menu.
+/// Spawns a dedicated Win32 thread hosting the PhoneCam System Tray icon, context menu, and global hotkeys.
 #[cfg(target_os = "windows")]
 pub fn spawn_tray(tx: UnboundedSender<TrayCommand>) -> TrayHandle {
     let _ = TRAY_TX.set(tx);
@@ -272,10 +406,15 @@ pub fn spawn_tray(tx: UnboundedSender<TrayCommand>) -> TrayHandle {
             return;
         }
 
-        // Load embedded icon resource #1 from phonecam.rc
+        // Register global Windows hotkeys (Ctrl+Alt+P / F / S)
+        let mods = win32::MOD_CONTROL | win32::MOD_ALT | win32::MOD_NOREPEAT;
+        win32::RegisterHotKey(hwnd, win32::HK_PRIVACY, mods, b'P' as u32);
+        win32::RegisterHotKey(hwnd, win32::HK_FREEZE, mods, b'F' as u32);
+        win32::RegisterHotKey(hwnd, win32::HK_SNAPSHOT, mods, b'S' as u32);
+
         let h_icon = win32::LoadIconW(h_inst, 1usize as *const u16);
         let mut tip = [0u16; 128];
-        for (i, ch) in "PhoneCam v1.0.0 — Bezprzewodowa kamera iPhone"
+        for (i, ch) in "PhoneCam v1.1.0 — Bezprzewodowa kamera iPhone"
             .encode_utf16()
             .take(127)
             .enumerate()
@@ -300,6 +439,9 @@ pub fn spawn_tray(tx: UnboundedSender<TrayCommand>) -> TrayHandle {
             win32::DispatchMessageW(&msg);
         }
 
+        win32::UnregisterHotKey(hwnd, win32::HK_PRIVACY);
+        win32::UnregisterHotKey(hwnd, win32::HK_FREEZE);
+        win32::UnregisterHotKey(hwnd, win32::HK_SNAPSHOT);
         win32::Shell_NotifyIconW(win32::NIM_DELETE, &nid);
     });
 

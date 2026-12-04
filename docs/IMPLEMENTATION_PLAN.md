@@ -41,4 +41,17 @@ Urządzenia referencyjne: **Windows 11 Pro (`DESKTOP-3QETMFV`) ↔ iPhone 16 Pro
 - [x] 3-krokowy **Kreator pierwszego uruchomienia** w panelu Desktop + przełącznik języka **`PL | EN`** + 5 motywów studyjnych
 - [x] Graficzny **kreator instalatora Win32** (`PhoneCam-Setup-1.0.0.exe`) z osadzoną ikoną PE, wyborem skrótów/autostartu i czystą deinstalacją
 - [x] **Auto-updater z weryfikacją SHA-256 (`SHA256SUMS.txt`)** + **GitHub Actions CI/CD** (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)
-- [x] Zaktualizowany szkielet Tauri 2 (`apps/desktop/src-tauri/` na `v1.0.0`)
+- [x] Zaktualizowany szkielet Tauri 2 (`apps/desktop/src-tauri/`)
+
+## Etap 8 — Wydanie `v1.1.0` (Power-User Pro Upgrade)
+- [x] Prawdziwa minimalizacja do zasobnika bez ubijania wirtualnej kamery (`ShowWindow(SW_HIDE/SW_RESTORE)` + cichy background headless worker po zamknięciu okna lub przy `--minimized`)
+- [x] Globalne skróty klawiszowe Windows (`RegisterHotKey`: `Ctrl+Alt+P` BRB, `Ctrl+Alt+F` Zamroź, `Ctrl+Alt+S` PNG)
+- [x] Tryb **PWA na iPhonie** (`/manifest.json`, `/apple-touch-icon.png`) + **Zaufane urządzenia (1-klik bez QR, SHA-256)** z panelem odwoływania dostępu
+- [x] **Tally Light**, **Auto-OLED 15 s**, wzmocniony **Screen Wake Lock** i siatka 3×3 w `phone-web`
+- [x] **4K (2160p)**, **Bitrate 4–20 Mbps**, wybór **kodeka (`H.264 HW / VP8 / VP9`)**, format pionowy **9:16**, **własny obrazek BRB**, **siatka 3×3** (tylko podgląd), **Ekspozycja / Ostrość / Winieta / Lokalny Blur tła**, **sparkline FPS + RTT/kodek**
+- [x] Automatyczne wykrywanie kabla **USB Apple (`Apple Mobile Device Ethernet`)** + **live-detektor certyfikatu CA** w Kreatorze
+- [x] `CHANGELOG.md`, manifest `winget` oraz GitHub Artifact Attestations w `release.yml`
+
+## Plan na `v2.0.0` (Kamienie milowe architektoniczne)
+- [ ] Natywny odbiornik WebRTC w Rust (`webrtc-rs` / `str0m` + Media Foundation HW decode → NV12 Shared Memory bez udziału Chromium)
+- [ ] Własny, niezależny od OBS sterownik DirectShow / Media Foundation (`PhoneCam Virtual Camera`, MIT) instalowany bezpośrednio przez `PhoneCam-Setup.exe`

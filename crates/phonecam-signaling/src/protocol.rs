@@ -28,17 +28,29 @@ pub enum SignalPayload {
         code: String,
         #[serde(default)]
         device_label: Option<String>,
+        #[serde(default)]
+        remember_device: bool,
     },
     ReconnectRequest {
         token: String,
         #[serde(default)]
         device_label: Option<String>,
     },
+    TrustedPairRequest {
+        trusted_token: String,
+        #[serde(default)]
+        device_label: Option<String>,
+    },
     PairAccepted {
         token: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trusted_token: Option<String>,
         quality: VideoQuality,
         fps_mode: FpsMode,
+        target_bitrate_mbps: u8,
+        preferred_codec: String,
         facing: CameraFacing,
+        tally_state: String,
     },
     ReceiverHello {
         receiver_id: String,
@@ -50,6 +62,8 @@ pub enum SignalPayload {
         phone_connected: bool,
         quality: VideoQuality,
         fps_mode: FpsMode,
+        target_bitrate_mbps: u8,
+        preferred_codec: String,
         facing: CameraFacing,
         effects: StudioEffects,
     },
@@ -78,12 +92,22 @@ pub enum SignalPayload {
     FpsChanged {
         fps_mode: FpsMode,
     },
+    BitrateChanged {
+        target_bitrate_mbps: u8,
+    },
+    CodecChanged {
+        preferred_codec: String,
+    },
     TorchChanged {
         enabled: bool,
     },
     EffectsChanged {
         effects: StudioEffects,
     },
+    TallyState {
+        state: String, // "live" | "brb" | "frozen" | "standby"
+    },
+    SnapshotRequest {},
     CameraSwitch {
         facing: CameraFacing,
     },
@@ -120,7 +144,11 @@ impl SignalMessage {
         }
     }
 
-    pub fn error(session_id: Option<String>, code: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn error(
+        session_id: Option<String>,
+        code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
         Self::new(
             session_id,
             SignalPayload::Error {
@@ -146,7 +174,10 @@ impl SignalMessage {
         if msg.v != PROTOCOL_VERSION {
             return Err((
                 "UNSUPPORTED_VERSION".to_string(),
-                format!("Nieobsługiwana wersja protokołu: {} (wymagana: {PROTOCOL_VERSION}).", msg.v),
+                format!(
+                    "Nieobsługiwana wersja protokołu: {} (wymagana: {PROTOCOL_VERSION}).",
+                    msg.v
+                ),
             ));
         }
         Ok(msg)

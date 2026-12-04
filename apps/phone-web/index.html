@@ -3,6 +3,12 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#111214" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="PhoneCam" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <title>PhoneCam — Kamera iPhone</title>
   <link rel="stylesheet" href="/phone/styles.css" />
 </head>
@@ -12,6 +18,7 @@
       <div class="brand">
         <span class="brand-dot" id="liveDot"></span>
         <span class="brand-name">PHONECAM</span>
+        <span id="tallyPill" class="tally-pill hidden">NA ŻYWO</span>
       </div>
       <span id="connState" class="pill pill-idle">Rozłączono</span>
     </header>
@@ -21,6 +28,11 @@
     <section class="viewport-card">
       <div id="viewport" class="viewport">
         <video id="localVideo" autoplay playsinline muted></video>
+        <div id="gridOverlay" class="grid-overlay hidden" aria-hidden="true">
+          <div class="grid-v1"></div><div class="grid-v2"></div>
+          <div class="grid-h1"></div><div class="grid-h2"></div>
+          <div class="grid-cross"></div>
+        </div>
         <div id="idleOverlay" class="idle-overlay">
           <div class="idle-mark">KAMERA WYŁĄCZONA</div>
           <p class="idle-copy">
@@ -46,7 +58,7 @@
             <input type="range" id="fsZoomSlider" class="zoom-slider" min="1" max="5" step="0.1" value="1" />
           </div>
           <div class="fs-actions">
-            <button type="button" id="fsBtnFlip" class="hud-btn">Przełącz aparat</button>
+            <button type="button" id="fsBtnFlip" class="hud-btn">Aparat</button>
             <button type="button" id="fsBtnTorch" class="hud-btn">Latarka</button>
             <button type="button" id="fsBtnBlackout" class="hud-btn">OLED</button>
             <button type="button" id="fsBtnExit" class="hud-btn hud-btn-strong">Zamknij</button>
@@ -71,9 +83,18 @@
     </section>
 
     <section class="panel">
+      <div id="trustedBar" class="trusted-bar hidden">
+        <span class="trusted-copy">Zaufane urządzenie aktywne (1-klik bez QR)</span>
+        <button type="button" id="btnForgetTrusted" class="mini-link">Zapomnij</button>
+      </div>
+
       <div id="pairRow" class="pair-row">
         <label for="pairCode" class="field-label">Kod parowania z komputera</label>
         <input id="pairCode" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" placeholder="np. 7K4M9P" />
+        <label class="remember-row">
+          <input type="checkbox" id="chkRememberDevice" checked />
+          <span>Zapamiętaj ten iPhone (następnym razem połącz 1 kliknięciem bez QR)</span>
+        </label>
       </div>
 
       <div id="zoomBlock" class="control-block">
@@ -88,7 +109,8 @@
       <div class="control-row">
         <div class="control-block">
           <span class="field-label">Jakość (cel)</span>
-          <div class="segmented">
+          <div class="segmented seg-3">
+            <button type="button" id="q4k" class="seg">4K</button>
             <button type="button" id="q1080" class="seg active">1080p</button>
             <button type="button" id="q720" class="seg">720p</button>
           </div>
@@ -111,11 +133,17 @@
         </div>
       </div>
 
-      <div class="cta-row cta-3">
-        <button type="button" id="btnFullscreenRow" class="btn btn-sub">Pełny ekran</button>
-        <button type="button" id="btnTorch" class="btn btn-sub" disabled>Latarka: WYŁ.</button>
+      <div class="cta-row cta-4">
+        <button type="button" id="btnFullscreenRow" class="btn btn-sub">Pełny</button>
+        <button type="button" id="btnTorch" class="btn btn-sub" disabled>Latarka</button>
+        <button type="button" id="btnGrid" class="btn btn-sub">Siatka</button>
         <button type="button" id="btnBlackout" class="btn btn-sub">OLED</button>
       </div>
+
+      <label class="remember-row">
+        <input type="checkbox" id="chkAutoOled" />
+        <span>Auto-wygaszacz OLED po 15 s bez dotyku (oszczędza baterię i ekran)</span>
+      </label>
 
       <div class="cta-row">
         <button type="button" id="btnStart" class="btn btn-primary">Uruchom kamerę</button>
@@ -125,13 +153,21 @@
 
     <div id="warnAlert" class="alert alert-warn hidden" aria-live="polite"></div>
 
+    <div id="pwaTip" class="pwa-tip hidden">
+      Wskazówka: w Safari kliknij <strong>Udostępnij → Do ekranu początkowego</strong>, aby uruchamiać PhoneCam jak aplikację na pełnym ekranie.
+    </div>
+
     <details class="diag">
       <summary>Diagnostyka połączenia, obiektywu i getSettings()</summary>
       <pre id="diagText">Oczekiwanie na uruchomienie...</pre>
     </details>
 
     <div id="blackoutOverlay" class="blackout-overlay hidden">
-      <div class="blackout-hint">PHONECAM AKTYWNY · DOTKNIJ DWUKROTNIE ABY WYBUDZIĆ EKRAN</div>
+      <div class="blackout-status">
+        <span id="blackoutDot" class="blackout-dot"></span>
+        <span id="blackoutTallyText">PHONECAM AKTYWNY</span>
+      </div>
+      <div class="blackout-hint">DOTKNIJ DWUKROTNIE ABY WYBUDZIĆ EKRAN</div>
     </div>
   </main>
 

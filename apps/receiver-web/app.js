@@ -1,22 +1,30 @@
 const PROTOCOL_VERSION = 1;
 const params = new URLSearchParams(window.location.search);
 const mode = params.get('mode') === 'obs' ? 'obs' : 'desktop';
+const isBackgroundWorker = params.get('bg') === '1';
 const token = params.get('token') || '';
-const receiverId = `${mode}-${Math.random().toString(36).slice(2, 8)}`;
+const receiverId = `${mode}-${isBackgroundWorker ? 'bg-' : ''}${Math.random().toString(36).slice(2, 8)}`;
 
 let vcamEnabled = mode === 'desktop' && params.get('vcam') !== '0';
-let fpsMode = '30'; // '30' | '60' | 'unlocked'
+let fpsMode = '30';
 let effects = {
   mirror: false,
   rotation: 0,
   zoom: 1.0,
   fill_crop: true,
+  aspect_mode: '16:9',
   pan_x: 0,
   pan_y: 0,
   brightness: 100,
   contrast: 100,
   saturation: 100,
   warmth: 0,
+  gamma: 100,
+  sharpen: 0,
+  vignette: 0,
+  portrait_blur: 0,
+  grid_overlay: false,
+  use_custom_brb: false,
   preset: 'natural',
   privacy_mode: false,
   freeze_frame: false,
@@ -25,9 +33,42 @@ let effects = {
 const video = document.getElementById('remoteVideo');
 const canvas = document.getElementById('stageCanvas');
 const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: false });
+const gridOverlay = document.getElementById('gridOverlay');
 const standby = document.getElementById('standby');
 const standbyTag = document.getElementById('standbyTag');
 const standbyDesc = document.getElementById('standbyDesc');
+
+// Offscreen scratch canvas for local soft portrait background blur (zero external CDN)
+const blurCanvas = document.createElement('canvas');
+const blurCtx = blurCanvas.getContext('2d', { alpha: false });
+
+// Custom BRB image cache
+let customBrbImg = null;
+let customBrbLoaded = false;
+
+function reloadCustomBrbImage() {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    customBrbImg = img;
+    customBrbLoaded = true;
+    if (effects.privacy_mode) {
+      drawPrivacySlate();
+      flushCanvasToVcam();
+    }
+  };
+  img.onerror = () => {
+    customBrbImg = null;
+    customBrbLoaded = false;
+  };
+  img.src = `/api/brb-image?t=${Date.now()}`;
+}
+
+function updateGridOverlay() {
+  // Never show grid in OBS output or background worker — strictly preview-only!
+  const show = mode === 'desktop' && !isBackgroundWorker && Boolean(effects.grid_overlay);
+  gridOverlay.classList.toggle('hidden', !show);
+}
 
 /** @type {WebSocket | null} */
 let ws = null;
@@ -38,7 +79,6 @@ let lastBytesReceived = 0;
 let lastStatsTimestamp = 0;
 let reconnectTimer = null;
 
-// Virtual camera binary WebSocket & anti-freeze frame reader
 /** @type {WebSocket | null} */
 let vcamWs = null;
 let vcamPacket = null;
@@ -88,8 +128,14 @@ function ensureVcamSocket() {
 
 function ensureCanvasResolution(srcW, srcH) {
   const maxDim = Math.max(srcW || 1280, srcH || 720);
-  const outW = maxDim >= 1600 ? 1920 : 1280;
-  const outH = maxDim >= 1600 ? 1080 : 720;
+  const vertical = effects.aspect_mode === '9:16';
+  let outW = maxDim >= 1600 ? 1920 : 1280;
+  let outH = maxDim >= 1600 ? 1080 : 720;
+  if (vertical) {
+    const tmp = outW;
+    outW = outH;
+    outH = tmp;
+  }
   if (canvas.width !== outW || canvas.height !== outH) {
     canvas.width = outW;
     canvas.height = outH;
@@ -113,8 +159,18 @@ function buildCanvasFilterString() {
   let b = effects.brightness ?? 100;
   let c = effects.contrast ?? 100;
   let s = effects.saturation ?? 100;
+  const gamma = effects.gamma ?? 100;
+  const sharpen = effects.sharpen ?? 0;
   let sepia = 0;
   let hue = 0;
+
+  if (gamma !== 100) {
+    b = Math.round(b * (0.4 + 0.6 * (gamma / 100)));
+  }
+  if (sharpen > 0) {
+    // Fast GPU-native crispness boost without expensive per-pixel CPU convolution
+    c = Math.round(c * (1 + sharpen * 0.0022));
+  }
 
   if (effects.preset === 'crisp') {
     c = Math.round(c * 1.12);
@@ -149,6 +205,15 @@ function drawPrivacySlate() {
   ctx.fillStyle = '#111214';
   ctx.fillRect(0, 0, w, h);
 
+  if (effects.use_custom_brb && customBrbLoaded && customBrbImg) {
+    const scale = Math.max(w / customBrbImg.naturalWidth, h / customBrbImg.naturalHeight);
+    const dw = customBrbImg.naturalWidth * scale;
+    const dh = customBrbImg.naturalHeight * scale;
+    ctx.drawImage(customBrbImg, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    ctx.restore();
+    return;
+  }
+
   ctx.strokeStyle = '#26282e';
   ctx.lineWidth = 2;
   const pad = Math.round(Math.min(w, h) * 0.06);
@@ -160,14 +225,27 @@ function drawPrivacySlate() {
   ctx.fill();
 
   ctx.fillStyle = '#f2f3f5';
-  ctx.font = `600 ${Math.round(h * 0.042)}px "Segoe UI", system-ui, sans-serif`;
+  ctx.font = `600 ${Math.round(Math.min(w, h) * 0.042)}px "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.fillText('PHONECAM · PRYWATNOŚĆ / BRB', w / 2 + 10, h / 2 - 12);
 
   ctx.fillStyle = '#8f95a0';
-  ctx.font = `400 ${Math.round(h * 0.024)}px "Segoe UI", system-ui, sans-serif`;
+  ctx.font = `400 ${Math.round(Math.min(w, h) * 0.024)}px "Segoe UI", system-ui, sans-serif`;
   ctx.fillText('Kamera jest chwilowo zasłonięta — zaraz wracam', w / 2, h / 2 + 28);
   ctx.restore();
+}
+
+function drawVignette(w, h, amount) {
+  if (!amount || amount <= 0) return;
+  const alpha = Math.min(0.85, (amount / 100) * 0.78);
+  const cx = w / 2;
+  const cy = h / 2;
+  const outer = Math.hypot(cx, cy);
+  const grad = ctx.createRadialGradient(cx, cy, outer * 0.35, cx, cy, outer);
+  grad.addColorStop(0, 'rgba(0,0,0,0)');
+  grad.addColorStop(1, `rgba(0,0,0,${alpha.toFixed(3)})`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
 }
 
 function flushCanvasToVcam() {
@@ -178,7 +256,6 @@ function flushCanvasToVcam() {
 
   ensureVcamSocket();
   if (!vcamWs || vcamWs.readyState !== WebSocket.OPEN) return;
-  // Backpressure guard so latency never builds up even at 60 FPS 1080p
   if (vcamWs.bufferedAmount > 8_500_000) return;
 
   const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -198,7 +275,6 @@ function renderSourceFrame(source, srcW, srcH) {
   }
 
   if (effects.freeze_frame) {
-    // Keep existing frozen canvas pixels and continue pumping them to virtual camera
     flushCanvasToVcam();
     return;
   }
@@ -210,10 +286,9 @@ function renderSourceFrame(source, srcW, srcH) {
   const effSrcW = rotated90 ? srcH : srcW;
   const effSrcH = rotated90 ? srcW : srcH;
 
-  const baseScale = effects.fill_crop
+  const scale = effects.fill_crop
     ? Math.max(outW / effSrcW, outH / effSrcH)
     : Math.min(outW / effSrcW, outH / effSrcH);
-  const scale = baseScale;
 
   const drawW = srcW * scale;
   const drawH = srcH * scale;
@@ -221,16 +296,56 @@ function renderSourceFrame(source, srcW, srcH) {
   const panYRange = Math.max(Math.abs(drawH - outH) / 2, outH * 0.28);
   const shiftX = ((Number(effects.pan_x) || 0) / 50) * panXRange;
   const shiftY = ((Number(effects.pan_y) || 0) / 50) * panYRange;
+  const filterStr = buildCanvasFilterString();
 
-  ctx.save();
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, outW, outH);
-  ctx.translate(outW / 2 + shiftX, outH / 2 + shiftY);
-  if (effects.mirror) ctx.scale(-1, 1);
-  if (rotDeg !== 0) ctx.rotate((rotDeg * Math.PI) / 180);
-  ctx.filter = buildCanvasFilterString();
-  ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
-  ctx.restore();
+  const drawTransformed = (targetCtx, targetW, targetH, extraBlurPx) => {
+    targetCtx.save();
+    targetCtx.fillStyle = '#000000';
+    targetCtx.fillRect(0, 0, targetW, targetH);
+    const sx = targetW / outW;
+    const sy = targetH / outH;
+    targetCtx.scale(sx, sy);
+    targetCtx.translate(outW / 2 + shiftX, outH / 2 + shiftY);
+    if (effects.mirror) targetCtx.scale(-1, 1);
+    if (rotDeg !== 0) targetCtx.rotate((rotDeg * Math.PI) / 180);
+    if (extraBlurPx > 0) {
+      targetCtx.filter = (filterStr === 'none' ? '' : `${filterStr} `) + `blur(${extraBlurPx}px)`;
+    } else {
+      targetCtx.filter = filterStr;
+    }
+    targetCtx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+    targetCtx.restore();
+  };
+
+  const blurAmt = Number(effects.portrait_blur) || 0;
+  if (blurAmt > 0) {
+    // 100% local GPU-friendly portrait soft-background pass (downsampled blur + feathered center subject)
+    const bw = Math.max(160, Math.round(outW / 4));
+    const bh = Math.max(90, Math.round(outH / 4));
+    if (blurCanvas.width !== bw || blurCanvas.height !== bh) {
+      blurCanvas.width = bw;
+      blurCanvas.height = bh;
+    }
+    const blurPx = Math.max(2, Math.round((blurAmt / 100) * 10));
+    drawTransformed(blurCtx, bw, bh, blurPx);
+
+    // Draw blurred background full-frame
+    ctx.save();
+    ctx.filter = 'none';
+    ctx.drawImage(blurCanvas, 0, 0, outW, outH);
+    // Clip soft portrait center ellipse & draw sharp subject
+    ctx.beginPath();
+    ctx.ellipse(outW / 2, outH * 0.56, outW * 0.30, outH * 0.48, 0, 0, Math.PI * 2);
+    ctx.clip();
+    drawTransformed(ctx, outW, outH, 0);
+    ctx.restore();
+  } else {
+    drawTransformed(ctx, outW, outH, 0);
+  }
+
+  if (effects.vignette > 0) {
+    drawVignette(outW, outH, effects.vignette);
+  }
 
   flushCanvasToVcam();
 }
@@ -251,17 +366,10 @@ function stopFramePipeline() {
   activeTrack = null;
 }
 
-/**
- * Anti-freeze frame pipeline:
- * 1) Prefers Chromium's MediaStreamTrackProcessor, which pulls decoded WebRTC VideoFrames
- *    directly from the MediaStreamTrack even when the window is minimized or covered!
- * 2) Falls back to an unthrottled Blob Web Worker timer + <video> element if unsupported.
- */
 function startFramePipeline(track) {
   stopFramePipeline();
   activeTrack = track;
 
-  // Keep privacy/freeze slate pumping smoothly at 15Hz even if camera paused
   privacyTimer = window.setInterval(() => {
     if (effects.privacy_mode || effects.freeze_frame) {
       ensureCanvasResolution(canvas.width, canvas.height);
@@ -294,17 +402,12 @@ function startFramePipeline(track) {
         }
       })().catch(() => {});
       return;
-    } catch {
-      // Fall through to Worker clock fallback
-    }
+    } catch {}
   }
 
-  // Fallback: dedicated Web Worker clock (not throttled when window is hidden/minimized)
   const workerCode = `
     let id = setInterval(() => postMessage(0), 16);
-    onmessage = (e) => {
-      if (e.data === 'stop') clearInterval(id);
-    };
+    onmessage = (e) => { if (e.data === 'stop') clearInterval(id); };
   `;
   const blobUrl = URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' }));
   fallbackWorker = new Worker(blobUrl);
@@ -316,34 +419,42 @@ function startFramePipeline(track) {
   };
 }
 
+function triggerLocalSnapshot() {
+  try {
+    const dataUrl = canvas.toDataURL('image/png');
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ source: 'phonecam-snapshot', dataUrl }, '*');
+    }
+  } catch {}
+}
+
 window.addEventListener('message', (ev) => {
   if (!ev.data) return;
   if (ev.data.type === 'set-vcam') {
     vcamEnabled = Boolean(ev.data.enabled);
     if (!vcamEnabled) stopVcamSocket();
   } else if (ev.data.type === 'set-effects' && ev.data.effects) {
+    const prevCustom = effects.use_custom_brb;
     effects = { ...effects, ...ev.data.effects };
+    if (effects.use_custom_brb && !prevCustom) reloadCustomBrbImage();
+    updateGridOverlay();
     if (effects.privacy_mode) {
       drawPrivacySlate();
       flushCanvasToVcam();
     }
+  } else if (ev.data.type === 'reload-brb-image') {
+    reloadCustomBrbImage();
   } else if (ev.data.type === 'set-fps-mode' && ev.data.fps_mode) {
     fpsMode = ev.data.fps_mode;
   } else if (ev.data.type === 'capture-snapshot') {
-    try {
-      const dataUrl = canvas.toDataURL('image/png');
-      window.parent.postMessage({ source: 'phonecam-snapshot', dataUrl }, '*');
-    } catch {}
+    triggerLocalSnapshot();
   }
 });
 
 function closePeer() {
   stopFramePipeline();
   stopVcamSocket();
-  if (statsInterval) {
-    clearInterval(statsInterval);
-    statsInterval = null;
-  }
+  if (statsInterval) { clearInterval(statsInterval); statsInterval = null; }
   if (pc) {
     try { pc.close(); } catch {}
     pc = null;
@@ -352,7 +463,18 @@ function closePeer() {
   lastStatsTimestamp = 0;
   video.srcObject = null;
   setStandby(true);
-  postTelemetry({ state: 'disconnected', width: 0, height: 0, fps: 0, bitrateMbps: 0, iceState: 'closed', candidateType: '—' });
+  postTelemetry({
+    state: 'disconnected',
+    width: 0,
+    height: 0,
+    fps: 0,
+    bitrateMbps: 0,
+    framesDropped: 0,
+    rttMs: null,
+    codec: '—',
+    iceState: 'closed',
+    candidateType: '—',
+  });
 }
 
 function ensurePeer() {
@@ -405,6 +527,9 @@ function startStatsLoop() {
       let height = video.videoHeight || canvas.height || 0;
       let candidateType = '—';
       let framesDropped = 0;
+      let rttMs = null;
+      let codec = '—';
+      let codecId = null;
 
       stats.forEach((report) => {
         if (report.type === 'inbound-rtp' && report.kind === 'video') {
@@ -412,6 +537,7 @@ function startStatsLoop() {
           if (typeof report.framesDropped === 'number') framesDropped = report.framesDropped;
           if (report.frameWidth) width = report.frameWidth;
           if (report.frameHeight) height = report.frameHeight;
+          if (report.codecId) codecId = report.codecId;
           if (typeof report.bytesReceived === 'number' && typeof report.timestamp === 'number') {
             if (lastStatsTimestamp > 0 && report.timestamp > lastStatsTimestamp) {
               const dtSec = (report.timestamp - lastStatsTimestamp) / 1000;
@@ -423,12 +549,22 @@ function startStatsLoop() {
           }
         }
         if (report.type === 'candidate-pair' && report.state === 'succeeded' && report.nominated) {
+          if (typeof report.currentRoundTripTime === 'number') {
+            rttMs = Math.round(report.currentRoundTripTime * 1000);
+          }
           const remote = stats.get(report.remoteCandidateId);
           if (remote && remote.candidateType) {
             candidateType = remote.candidateType === 'host' ? 'LAN (host)' : remote.candidateType;
           }
         }
       });
+
+      if (codecId && stats.has(codecId)) {
+        const c = stats.get(codecId);
+        if (c && c.mimeType) {
+          codec = c.mimeType.replace(/^video\//i, '').toUpperCase();
+        }
+      }
 
       postTelemetry({
         state: 'connected',
@@ -437,6 +573,8 @@ function startStatsLoop() {
         fps: Number(fps.toFixed(1)),
         bitrateMbps: Number(bitrateMbps.toFixed(2)),
         framesDropped,
+        rttMs,
+        codec,
         iceState: pc.iceConnectionState,
         candidateType,
       });
@@ -445,10 +583,7 @@ function startStatsLoop() {
 }
 
 function connect() {
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${wsProto}//${window.location.host}/ws?role=receiver&kind=${mode}`;
   ws = new WebSocket(wsUrl);
@@ -469,10 +604,12 @@ function connect() {
     switch (msg.type) {
       case 'receiver_ack':
         if (msg.fps_mode) fpsMode = msg.fps_mode;
-        if (msg.effects) effects = { ...effects, ...msg.effects };
-        if (!msg.phone_connected) {
-          setStandby(true);
+        if (msg.effects) {
+          effects = { ...effects, ...msg.effects };
+          if (effects.use_custom_brb) reloadCustomBrbImage();
+          updateGridOverlay();
         }
+        if (!msg.phone_connected) setStandby(true);
         break;
 
       case 'fps_changed':
@@ -481,12 +618,19 @@ function connect() {
 
       case 'effects_changed':
         if (msg.effects) {
+          const prevCustom = effects.use_custom_brb;
           effects = { ...effects, ...msg.effects };
+          if (effects.use_custom_brb && !prevCustom) reloadCustomBrbImage();
+          updateGridOverlay();
           if (effects.privacy_mode) {
             drawPrivacySlate();
             flushCanvasToVcam();
           }
         }
+        break;
+
+      case 'snapshot_request':
+        triggerLocalSnapshot();
         break;
 
       case 'offer':
@@ -530,4 +674,5 @@ window.addEventListener('beforeunload', () => {
   closePeer();
 });
 
+reloadCustomBrbImage();
 connect();

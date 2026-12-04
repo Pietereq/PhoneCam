@@ -4,7 +4,10 @@ pub mod network;
 pub mod updater;
 pub mod vcam;
 
-pub use config::{AppConfig, CameraFacing, FpsMode, SavedFxPreset, StudioEffects, VideoQuality};
+pub use config::{
+    AppConfig, CameraFacing, FpsMode, SavedFxPreset, StudioEffects, TrustedDevice, VideoQuality,
+    hash_trusted_token,
+};
 pub use logging::{LogEntry, LogRing};
 pub use network::{
     FirewallStatus, NetworkInterfaceInfo, NetworkProfileInfo, SystemNetworkSnapshot,

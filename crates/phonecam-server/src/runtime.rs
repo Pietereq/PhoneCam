@@ -1,7 +1,8 @@
 use crate::assets;
 use crate::ws::handle_socket;
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{Query, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Query, State, WebSocketUpgrade};
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -11,20 +12,23 @@ use hyper_util::server::conn::auto::Builder as HyperAutoBuilder;
 use hyper_util::service::TowerToHyperService;
 use phonecam_core::{
     AppConfig, CameraFacing, FpsMode, LogRing, SavedFxPreset, StudioEffects, SystemNetworkSnapshot,
-    UpdateStatus, VideoQuality, VirtualCameraInfo, VirtualCameraWriter, apply_firewall_rule,
-    check_github_update, download_and_launch_installer, inspect_virtual_camera_driver,
-    inspect_windows_network, is_windows_startup_enabled, open_url_in_browser,
-    open_windows_ethernet_settings, quick_fix_private_and_firewall, register_virtual_camera_driver,
-    rename_virtual_camera_device, set_network_profile_category, set_windows_startup,
+    TrustedDevice, UpdateStatus, VideoQuality, VirtualCameraInfo, VirtualCameraWriter,
+    apply_firewall_rule, check_github_update, download_and_launch_installer,
+    inspect_virtual_camera_driver, inspect_windows_network, is_windows_startup_enabled,
+    open_url_in_browser, open_windows_ethernet_settings, quick_fix_private_and_firewall,
+    register_virtual_camera_driver, rename_virtual_camera_device, set_network_profile_category,
+    set_windows_startup,
 };
 use phonecam_security::{
-    CertificateBundle, CertificateMetadata, ensure_certificates, load_rustls_config,
+    CertificateBundle, CertificateMetadata, ensure_certificates, generate_session_token,
+    load_rustls_config,
 };
 use phonecam_signaling::{SignalingHub, SignalingStatusSnapshot};
 use qrcode::{QrCode, render::svg};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio_rustls::TlsAcceptor;
@@ -46,9 +50,18 @@ pub struct QrSvgs {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct OnboardingTelemetry {
+    pub ca_profile_downloaded: bool,
+    pub https_phone_verified: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct FullStateResponse {
+    pub version: String,
     pub https_running: bool,
     pub active_lan_ip: String,
+    pub has_custom_brb_image: bool,
+    pub onboarding: OnboardingTelemetry,
     pub config: AppConfig,
     pub network: SystemNetworkSnapshot,
     pub certificate: CertificateMetadata,
@@ -83,6 +96,8 @@ pub struct PhoneCamRuntime {
     vcam: Arc<std::sync::Mutex<VcamRuntime>>,
     update_status: Arc<RwLock<UpdateStatus>>,
     quit_tx: watch::Sender<bool>,
+    ca_profile_downloaded: Arc<AtomicBool>,
+    https_phone_verified: Arc<AtomicBool>,
 }
 
 fn generate_qr_svg(content: &str) -> String {
@@ -103,7 +118,10 @@ impl PhoneCamRuntime {
         let logs = LogRing::new();
         let mut config = AppConfig::load();
         config.launch_at_startup = is_windows_startup_enabled();
-        logs.info("core", "Wczytano konfigurację PhoneCam v1.0.0.");
+        logs.info(
+            "core",
+            format!("Wczytano konfigurację PhoneCam v{}.", phonecam_core::CURRENT_VERSION),
+        );
 
         let network = inspect_windows_network(config.https_port, config.setup_http_port);
         let lan_ips: Vec<String> = network.interfaces.iter().map(|i| i.ip.clone()).collect();
@@ -119,11 +137,19 @@ impl PhoneCamRuntime {
             ),
         );
 
+        let trusted_hashes: Vec<String> = config
+            .trusted_devices
+            .iter()
+            .map(|d| d.token_hash.clone())
+            .collect();
         let hub = SignalingHub::new(
             config.default_quality,
             config.default_fps,
+            config.target_bitrate_mbps,
+            config.preferred_codec.clone(),
             config.default_facing,
             config.effects.clone(),
+            trusted_hashes,
             logs.clone(),
         );
         let (driver_installed, device_name, obs_driver_available) = inspect_virtual_camera_driver();
@@ -154,6 +180,8 @@ impl PhoneCamRuntime {
             })),
             update_status: Arc::new(RwLock::new(UpdateStatus::default())),
             quit_tx,
+            ca_profile_downloaded: Arc::new(AtomicBool::new(false)),
+            https_phone_verified: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -165,6 +193,10 @@ impl PhoneCamRuntime {
         let _ = self.quit_tx.send(true);
     }
 
+    pub async fn receiver_token(&self) -> String {
+        self.hub.receiver_token().await
+    }
+
     pub async fn toggle_privacy_from_tray(&self) {
         let updated = {
             let mut cfg = self.config.write().await;
@@ -173,6 +205,51 @@ impl PhoneCamRuntime {
             cfg.effects.clone()
         };
         self.hub.set_effects(updated).await;
+    }
+
+    pub async fn toggle_freeze_from_tray(&self) {
+        let updated = {
+            let mut cfg = self.config.write().await;
+            cfg.effects.freeze_frame = !cfg.effects.freeze_frame;
+            let _ = cfg.save();
+            cfg.effects.clone()
+        };
+        self.hub.set_effects(updated).await;
+    }
+
+    pub async fn trigger_snapshot_from_hotkey(&self) {
+        self.hub.trigger_snapshot().await;
+    }
+
+    pub async fn persist_trusted_device(&self, token_hash: String, label: String) {
+        let id = format!("dev-{}", &generate_session_token().as_str()[..8]);
+        let created_at = format!(
+            "{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        );
+        let hashes = {
+            let mut cfg = self.config.write().await;
+            cfg.trusted_devices.push(TrustedDevice {
+                id,
+                label,
+                token_hash,
+                created_at,
+            });
+            // Keep at most 12 trusted devices
+            if cfg.trusted_devices.len() > 12 {
+                let drop_n = cfg.trusted_devices.len() - 12;
+                cfg.trusted_devices.drain(0..drop_n);
+            }
+            let _ = cfg.save();
+            cfg.trusted_devices
+                .iter()
+                .map(|d| d.token_hash.clone())
+                .collect::<Vec<_>>()
+        };
+        self.hub.sync_trusted_hashes(hashes).await;
     }
 
     pub fn spawn_background_update_check(&self) {
@@ -465,8 +542,14 @@ impl PhoneCamRuntime {
         };
 
         FullStateResponse {
+            version: phonecam_core::CURRENT_VERSION.to_string(),
             https_running,
             active_lan_ip: active_ip,
+            has_custom_brb_image: AppConfig::custom_brb_image_path().exists(),
+            onboarding: OnboardingTelemetry {
+                ca_profile_downloaded: self.ca_profile_downloaded.load(Ordering::Relaxed),
+                https_phone_verified: self.https_phone_verified.load(Ordering::Relaxed),
+            },
             config: cfg,
             network: net,
             certificate: cert_meta,
@@ -492,10 +575,33 @@ impl PhoneCamRuntime {
             .route(
                 "/phone",
                 get(|State(rt): State<PhoneCamRuntime>| async move {
-                    rt.logs.info("https", "Otwarto stronę kamery /phone przez HTTPS.");
+                    rt.https_phone_verified.store(true, Ordering::Relaxed);
+                    rt.logs.info("https", "Otwarto stronę kamery /phone przez HTTPS (TLS zweryfikowany).");
                     Html(assets::PHONE_HTML)
                 }),
             )
+            .route(
+                "/manifest.json",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")],
+                        assets::PHONE_MANIFEST_JSON,
+                    )
+                }),
+            )
+            .route(
+                "/apple-touch-icon.png",
+                get(|| async {
+                    (
+                        [
+                            (header::CONTENT_TYPE, "image/png"),
+                            (header::CACHE_CONTROL, "public, max-age=86400"),
+                        ],
+                        assets::PHONECAM_ICON_PNG,
+                    )
+                }),
+            )
+            .route("/api/brb-image", get(api_brb_image_get_handler))
             .route(
                 "/phone/styles.css",
                 get(|| async {
@@ -579,8 +685,19 @@ impl PhoneCamRuntime {
             .route("/api/pairing/regenerate", post(api_pairing_regen_handler))
             .route("/api/camera/quality", post(api_quality_handler))
             .route("/api/camera/fps", post(api_fps_handler))
+            .route("/api/camera/bitrate", post(api_bitrate_handler))
+            .route("/api/camera/codec", post(api_codec_handler))
             .route("/api/camera/torch", post(api_torch_handler))
             .route("/api/camera/effects", post(api_effects_handler))
+            .route(
+                "/api/brb-image",
+                get(api_brb_image_get_handler)
+                    .post(api_brb_image_upload_handler)
+                    .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+            )
+            .route("/api/brb-image/clear", post(api_brb_image_clear_handler))
+            .route("/api/trusted/revoke", post(api_trusted_revoke_handler))
+            .route("/api/trusted/clear", post(api_trusted_clear_handler))
             .route("/api/presets/save", post(api_preset_save_handler))
             .route("/api/presets/delete", post(api_preset_delete_handler))
             .route("/api/app/quit", post(api_app_quit_handler))
@@ -610,7 +727,7 @@ async fn ws_upgrade_handler(
     State(rt): State<PhoneCamRuntime>,
 ) -> impl IntoResponse {
     ws.max_message_size(phonecam_signaling::MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, rt.hub))
+        .on_upgrade(move |socket| handle_socket(socket, rt))
 }
 
 #[derive(Deserialize)]
@@ -733,6 +850,8 @@ async fn ca_setup_page_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoRe
 }
 
 async fn ca_mobileconfig_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {
+    rt.ca_profile_downloaded.store(true, Ordering::Relaxed);
+    rt.logs.info("security", "iPhone pobrał profil certyfikatu CA (.mobileconfig).");
     let body = rt.certs.read().await.mobileconfig_xml.clone();
     (
         [
@@ -748,6 +867,8 @@ async fn ca_mobileconfig_handler(State(rt): State<PhoneCamRuntime>) -> impl Into
 }
 
 async fn ca_cer_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {
+    rt.ca_profile_downloaded.store(true, Ordering::Relaxed);
+    rt.logs.info("security", "iPhone pobrał certyfikat CA (.cer).");
     let body = rt.certs.read().await.ca_der.clone();
     (
         [
@@ -825,6 +946,154 @@ async fn api_fps_handler(
         let _ = cfg.save();
     }
     rt.hub.set_fps_mode(req.fps_mode).await;
+    Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct BitrateReq {
+    target_bitrate_mbps: u8,
+}
+
+async fn api_bitrate_handler(
+    State(rt): State<PhoneCamRuntime>,
+    Json(req): Json<BitrateReq>,
+) -> impl IntoResponse {
+    let clamped = req.target_bitrate_mbps.clamp(2, 30);
+    {
+        let mut cfg = rt.config.write().await;
+        cfg.target_bitrate_mbps = clamped;
+        let _ = cfg.save();
+    }
+    rt.hub.set_bitrate_mbps(clamped).await;
+    Json(serde_json::json!({ "ok": true, "target_bitrate_mbps": clamped }))
+}
+
+#[derive(Deserialize)]
+struct CodecReq {
+    preferred_codec: String,
+}
+
+async fn api_codec_handler(
+    State(rt): State<PhoneCamRuntime>,
+    Json(req): Json<CodecReq>,
+) -> impl IntoResponse {
+    let normalized = match req.preferred_codec.to_ascii_lowercase().as_str() {
+        "h264" => "h264",
+        "vp8" => "vp8",
+        "vp9" => "vp9",
+        _ => "auto",
+    }
+    .to_string();
+    {
+        let mut cfg = rt.config.write().await;
+        cfg.preferred_codec = normalized.clone();
+        let _ = cfg.save();
+    }
+    rt.hub.set_preferred_codec(normalized.clone()).await;
+    Json(serde_json::json!({ "ok": true, "preferred_codec": normalized }))
+}
+
+async fn api_brb_image_get_handler() -> Response {
+    let path = AppConfig::custom_brb_image_path();
+    match std::fs::read(&path) {
+        Ok(bytes) if !bytes.is_empty() => {
+            let ct = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                "image/jpeg"
+            } else if bytes.starts_with(b"RIFF") {
+                "image/webp"
+            } else {
+                "image/png"
+            };
+            (
+                [
+                    (header::CONTENT_TYPE, ct),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        _ => (StatusCode::NOT_FOUND, "No custom BRB image").into_response(),
+    }
+}
+
+async fn api_brb_image_upload_handler(
+    State(rt): State<PhoneCamRuntime>,
+    body: Bytes,
+) -> Response {
+    if body.is_empty() || body.len() > 8 * 1024 * 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Obraz BRB musi mieć rozmiar od 1 B do 8 MB (PNG/JPG/WebP)." })),
+        )
+            .into_response();
+    }
+    let path = AppConfig::custom_brb_image_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = std::fs::write(&path, &body) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Błąd zapisu obrazu BRB: {e}") })),
+        )
+            .into_response();
+    }
+    let updated = {
+        let mut cfg = rt.config.write().await;
+        cfg.effects.use_custom_brb = true;
+        let _ = cfg.save();
+        cfg.effects.clone()
+    };
+    rt.hub.set_effects(updated).await;
+    rt.logs.info("fx", "Zapisano własny obrazek planszy Prywatność / BRB.");
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn api_brb_image_clear_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {
+    let _ = std::fs::remove_file(AppConfig::custom_brb_image_path());
+    let updated = {
+        let mut cfg = rt.config.write().await;
+        cfg.effects.use_custom_brb = false;
+        let _ = cfg.save();
+        cfg.effects.clone()
+    };
+    rt.hub.set_effects(updated).await;
+    rt.logs.info("fx", "Usunięto własny obrazek BRB (przywrócono domyślną planszę).");
+    Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct TrustedRevokeReq {
+    id: String,
+}
+
+async fn api_trusted_revoke_handler(
+    State(rt): State<PhoneCamRuntime>,
+    Json(req): Json<TrustedRevokeReq>,
+) -> impl IntoResponse {
+    let hashes = {
+        let mut cfg = rt.config.write().await;
+        cfg.trusted_devices.retain(|d| d.id != req.id);
+        let _ = cfg.save();
+        cfg.trusted_devices
+            .iter()
+            .map(|d| d.token_hash.clone())
+            .collect::<Vec<_>>()
+    };
+    rt.hub.sync_trusted_hashes(hashes).await;
+    rt.logs.info("security", format!("Odwołano zaufane urządzenie ({}).", req.id));
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_trusted_clear_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {
+    {
+        let mut cfg = rt.config.write().await;
+        cfg.trusted_devices.clear();
+        let _ = cfg.save();
+    }
+    rt.hub.sync_trusted_hashes(Vec::new()).await;
+    rt.logs.info("security", "Odwołano wszystkie zaufane urządzenia iPhone.");
     Json(serde_json::json!({ "ok": true }))
 }
 

@@ -14,6 +14,8 @@ pub struct NetworkInterfaceInfo {
     pub alias: String,
     pub ip: String,
     pub prefix_length: u8,
+    #[serde(default)]
+    pub is_usb_tethering: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,7 +86,12 @@ pub fn detect_lan_interfaces() -> Vec<NetworkInterfaceInfo> {
     let ps = r#"
 $items = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
   Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' } |
-  ForEach-Object { @{ alias = $_.InterfaceAlias; ip = $_.IPAddress; prefix_length = [int]$_.PrefixLength } })
+  ForEach-Object {
+    $ad = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue
+    $desc = if ($ad) { "$($ad.InterfaceDescription) $($ad.Name)" } else { "$($_.InterfaceAlias)" }
+    $isUsb = ($desc -match 'Apple Mobile Device|iPhone|USB|RNDIS') -or ($_.IPAddress -like '172.20.10.*')
+    @{ alias = $_.InterfaceAlias; ip = $_.IPAddress; prefix_length = [int]$_.PrefixLength; is_usb_tethering = [bool]$isUsb }
+  })
 if ($items.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $items -Compress }
 "#;
     match hidden_powershell(ps) {

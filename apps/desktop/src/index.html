@@ -18,7 +18,7 @@
             <circle cx="18" cy="8" r="1.2" fill="#e5484d"/>
           </svg>
           <span class="brand-title">PhoneCam</span>
-          <span class="version-tag" id="appVersionTag">v1.0.0</span>
+          <span class="version-tag" id="appVersionTag">v1.1.0</span>
         </div>
 
         <nav class="tabs" role="tablist">
@@ -66,6 +66,16 @@
       </div>
     </div>
 
+    <div id="usbBanner" class="update-banner hidden" role="status">
+      <div class="update-banner-text">
+        <span class="dot ok"></span>
+        <span id="usbBannerLabel">Wykryto połączenie kablowe USB Apple (ultra-niskie opóźnienie)</span>
+      </div>
+      <div class="update-banner-actions">
+        <button type="button" id="btnSwitchUsb" class="btn btn-primary btn-sm">Przełącz na kabel USB</button>
+      </div>
+    </div>
+
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
     <!-- TAB 1: MONITOR & PAIRING -->
@@ -100,7 +110,7 @@
 
           <div id="streamWarning" class="inline-warn hidden"></div>
 
-          <div class="telemetry-strip">
+          <div class="telemetry-strip telemetry-strip-5">
             <div class="metric">
               <span class="metric-label">Rozdzielczość</span>
               <span class="metric-value" id="mRes">—</span>
@@ -110,12 +120,18 @@
               <span class="metric-value" id="mFps">—</span>
             </div>
             <div class="metric">
-              <span class="metric-label">Bitrate</span>
+              <span class="metric-label">Bitrate / Kodek</span>
               <span class="metric-value" id="mBitrate">—</span>
             </div>
             <div class="metric">
-              <span class="metric-label">Połączenie</span>
+              <span class="metric-label">Połączenie / RTT</span>
               <span class="metric-value" id="mTransport">—</span>
+            </div>
+            <div class="metric metric-spark">
+              <span class="metric-label">Stabilność FPS</span>
+              <svg id="fpsSparkline" class="sparkline" viewBox="0 0 120 26" preserveAspectRatio="none" aria-hidden="true">
+                <polyline id="fpsSparkPath" fill="none" stroke="currentColor" stroke-width="1.8" points="0,24 120,24" />
+              </svg>
             </div>
           </div>
         </div>
@@ -123,7 +139,8 @@
         <div class="control-deck">
           <div class="deck-group">
             <span class="deck-label">Jakość</span>
-            <div class="segmented" role="group" aria-label="Jakość wideo">
+            <div class="segmented seg-compact" role="group" aria-label="Jakość wideo">
+              <button type="button" id="btnQ4k" class="seg">4K</button>
               <button type="button" id="btnQ1080" class="seg active">1080p</button>
               <button type="button" id="btnQ720" class="seg">720p</button>
             </div>
@@ -135,6 +152,24 @@
               <button type="button" id="btnFps30" class="seg active">30</button>
               <button type="button" id="btnFps60" class="seg">60</button>
               <button type="button" id="btnFpsMax" class="seg">Max</button>
+            </div>
+          </div>
+
+          <div class="deck-group">
+            <span class="deck-label">Bitrate / Kodek</span>
+            <div class="compact-select-pair">
+              <select id="selectBitrate" class="select select-compact" title="Docelowy bitrate (LAN)">
+                <option value="4">4 Mbps</option>
+                <option value="8" selected>8 Mbps</option>
+                <option value="12">12 Mbps</option>
+                <option value="20">20 Mbps</option>
+              </select>
+              <select id="selectCodec" class="select select-compact" title="Preferowany kodek WebRTC">
+                <option value="auto" selected>Auto</option>
+                <option value="h264">H.264 HW</option>
+                <option value="vp8">VP8</option>
+                <option value="vp9">VP9</option>
+              </select>
             </div>
           </div>
 
@@ -163,7 +198,7 @@
           <div class="panel-head">
             <div>
               <h2>Studio FX · Kadr i obraz na żywo</h2>
-              <p class="panel-sub">Działa na żywo w podglądzie, wirtualnej kamerze Windows oraz w OBS — także po zminimalizowaniu okna.</p>
+              <p class="panel-sub">Działa na żywo w podglądzie, wirtualnej kamerze Windows oraz w OBS · Skróty globalne: <code>Ctrl+Alt+P</code> (BRB), <code>Ctrl+Alt+F</code> (Zamroź), <code>Ctrl+Alt+S</code> (PNG).</p>
             </div>
             <div class="head-actions">
               <button type="button" id="btnPrivacy" class="btn btn-sm">Prywatność / BRB</button>
@@ -177,7 +212,12 @@
           <div class="fx-toolbar">
             <button type="button" id="btnMirror" class="btn btn-sm">Odbicie lustrzane</button>
             <button type="button" id="btnRotate" class="btn btn-sm">Obrót: 0°</button>
-            <button type="button" id="btnFillCrop" class="btn btn-sm">Kadr: Wypełnij 16:9</button>
+            <button type="button" id="btnFillCrop" class="btn btn-sm">Kadr: Wypełnij</button>
+            <button type="button" id="btnAspectMode" class="btn btn-sm">Format: 16:9</button>
+            <button type="button" id="btnGridOverlay" class="btn btn-sm" title="Siatka trójpodziału widoczna tylko w podglądzie">Siatka 3×3</button>
+            <button type="button" id="btnUploadBrb" class="btn btn-sm" title="Wgraj własny obrazek PNG/JPG dla zasłony BRB">Obrazek BRB</button>
+            <button type="button" id="btnClearBrb" class="btn btn-sm hidden" title="Usuń własny obrazek BRB">✕ BRB</button>
+            <input type="file" id="brbFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
 
             <div class="fx-presets" role="group" aria-label="Presety kolorów">
               <button type="button" class="preset-btn active" data-preset="natural">Naturalny</button>
@@ -188,13 +228,13 @@
             </div>
           </div>
 
-          <div class="sliders-grid">
+          <div class="sliders-grid sliders-grid-5">
             <label class="slider-field">
-              <div class="slider-head"><span data-i18n="lbl_pan_x">Kadr Poziom (Pan X)</span><span id="valPanX" class="mono-mini">0%</span></div>
+              <div class="slider-head"><span data-i18n="lbl_pan_x">Pan X</span><span id="valPanX" class="mono-mini">0%</span></div>
               <input type="range" id="rngPanX" min="-50" max="50" step="2" value="0" />
             </label>
             <label class="slider-field">
-              <div class="slider-head"><span data-i18n="lbl_pan_y">Kadr Pion (Pan Y)</span><span id="valPanY" class="mono-mini">0%</span></div>
+              <div class="slider-head"><span data-i18n="lbl_pan_y">Pan Y</span><span id="valPanY" class="mono-mini">0%</span></div>
               <input type="range" id="rngPanY" min="-50" max="50" step="2" value="0" />
             </label>
             <label class="slider-field">
@@ -212,6 +252,22 @@
             <label class="slider-field">
               <div class="slider-head"><span data-i18n="lbl_warmth">Temperatura</span><span id="valWarmth" class="mono-mini">0</span></div>
               <input type="range" id="rngWarmth" min="-30" max="30" step="2" value="0" />
+            </label>
+            <label class="slider-field">
+              <div class="slider-head"><span data-i18n="lbl_gamma">Ekspozycja</span><span id="valGamma" class="mono-mini">100%</span></div>
+              <input type="range" id="rngGamma" min="60" max="180" step="2" value="100" />
+            </label>
+            <label class="slider-field">
+              <div class="slider-head"><span data-i18n="lbl_sharpen">Ostrość</span><span id="valSharpen" class="mono-mini">0%</span></div>
+              <input type="range" id="rngSharpen" min="0" max="100" step="5" value="0" />
+            </label>
+            <label class="slider-field">
+              <div class="slider-head"><span data-i18n="lbl_vignette">Winieta</span><span id="valVignette" class="mono-mini">0%</span></div>
+              <input type="range" id="rngVignette" min="0" max="100" step="5" value="0" />
+            </label>
+            <label class="slider-field">
+              <div class="slider-head"><span data-i18n="lbl_blur">Blur tła</span><span id="valPortraitBlur" class="mono-mini">0%</span></div>
+              <input type="range" id="rngPortraitBlur" min="0" max="100" step="5" value="0" />
             </label>
           </div>
 
@@ -413,6 +469,17 @@
         <section class="panel-card full-span">
           <div class="panel-head">
             <div>
+              <h2 data-i18n="trusted_title">Zaufane urządzenia iPhone (1-klik PWA bez QR)</h2>
+              <p class="panel-sub">Urządzenia zapamiętane przy parowaniu (zapisany jest wyłącznie skrót SHA-256 tokenu). Po dodaniu strony do ekranu początkowego na iPhonie łączą się jednym kliknięciem.</p>
+            </div>
+            <button type="button" id="btnClearTrusted" class="btn btn-danger btn-sm">Odwołaj wszystkie</button>
+          </div>
+          <div id="trustedDevicesList" class="trusted-list"></div>
+        </section>
+
+        <section class="panel-card full-span">
+          <div class="panel-head">
+            <div>
               <h2>Lokalny certyfikat TLS (HTTPS dla Safari)</h2>
               <p class="panel-sub">Certyfikat serwera odnawia się automatycznie przy zmianie IP DHCP pod tym samym Root CA.</p>
             </div>
@@ -556,6 +623,10 @@
           <div class="wiz-body">
             <strong data-i18n="wiz_s2_title">Jednorazowy certyfikat HTTPS na iPhonie</strong>
             <p class="panel-sub" data-i18n="wiz_s2_desc">Zeskanuj QR aparatem iPhone'a, zainstaluj profil .mobileconfig, a następnie włącz zaufanie w: Ustawienia → Ogólne → To urządzenie → Zaufanie certyfikatom.</p>
+            <div class="wiz-live-checks">
+              <span id="wizCaDlBadge" class="status-tag">1. Pobieranie profilu: oczekuje</span>
+              <span id="wizHttpsBadge" class="status-tag">2. Zaufanie TLS (HTTPS): oczekuje</span>
+            </div>
             <div class="wiz-qr-row">
               <div id="wizCaQr" class="qr-svg qr-mini"></div>
               <code id="wizCaUrl" class="mono-val"></code>

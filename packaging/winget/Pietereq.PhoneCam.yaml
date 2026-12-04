@@ -1,0 +1,30 @@
+# Winget manifest template for PhoneCam (https://github.com/microsoft/winget-pkgs)
+PackageIdentifier: Pietereq.PhoneCam
+PackageVersion: 1.1.0
+PackageLocale: pl-PL
+Publisher: Pietereq
+PublisherUrl: https://github.com/Pietereq
+PublisherSupportUrl: https://github.com/Pietereq/PhoneCam/issues
+PackageName: PhoneCam
+PackageUrl: https://github.com/Pietereq/PhoneCam
+License: MIT
+LicenseUrl: https://github.com/Pietereq/PhoneCam/blob/main/LICENSE
+ShortDescription: Bezprzewodowa kamera internetowa 1080p/4K 60 FPS z iPhone'a (Safari) dla Windows 11 przez lokalne LAN/Wi-Fi.
+Tags:
+  - webcam
+  - iphone
+  - webrtc
+  - virtual-camera
+  - obs
+  - windows11
+Installers:
+  - Architecture: x64
+    InstallerType: exe
+    Scope: user
+    InstallerUrl: https://github.com/Pietereq/PhoneCam/releases/download/v1.1.0/PhoneCam-Setup-1.1.0.exe
+    InstallerSha256: 30aaf78ce6c99a04d778250e660c294206db2a3ac5056a62aec0c8eab4db25f5
+    InstallerSwitches:
+      Silent: --silent --no-launch
+      SilentWithProgress: --silent --no-launch
+ManifestType: singleton
+ManifestVersion: 1.6.0

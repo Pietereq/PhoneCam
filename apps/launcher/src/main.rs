@@ -9,7 +9,13 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tray::{TrayCommand, spawn_tray};
+use tray::{TrayCommand, set_app_window_visible, spawn_tray};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 fn find_app_browser() -> Option<PathBuf> {
     let candidates = [
@@ -34,7 +40,7 @@ fn spawn_app_window(url: &str) -> Option<Child> {
     if let Some(browser) = find_app_browser() {
         let child = Command::new(browser)
             .arg(format!("--app={url}"))
-            .arg("--window-size=1320,880")
+            .arg("--window-size=1360,900")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             // Prevent Chromium/Edge from throttling or freezing WebRTC & Virtual Camera when minimized/occluded
@@ -53,6 +59,41 @@ fn spawn_app_window(url: &str) -> Option<Child> {
     None
 }
 
+/// Spawns an invisible headless Chromium receiver so the Windows Virtual Camera
+/// stays 100% LIVE in Discord/Zoom/Teams even when the Desktop GUI window is closed to tray
+/// or started with `--minimized` on Windows boot!
+fn spawn_background_vcam_worker(port: u16, receiver_token: &str) -> Option<Child> {
+    let browser = find_app_browser()?;
+    let profile_dir = AppConfig::data_dir().join("bg-vcam-profile");
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let url = format!(
+        "http://127.0.0.1:{port}/receiver?mode=desktop&vcam=1&bg=1&token={receiver_token}"
+    );
+    let mut cmd = Command::new(browser);
+    cmd.arg("--headless=new")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--autoplay-policy=no-user-gesture-required")
+        .arg("--disable-background-timer-throttling")
+        .arg("--disable-backgrounding-occluded-windows")
+        .arg("--disable-renderer-backgrounding")
+        .arg("--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling")
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg(url);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn().ok()
+}
+
+fn kill_slot(slot: &Arc<Mutex<Option<Child>>>) {
+    if let Ok(mut g) = slot.lock() {
+        if let Some(mut c) = g.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -62,12 +103,12 @@ async fn main() {
     let cfg = AppConfig::load();
     let desktop_url = format!("http://127.0.0.1:{}/desktop", cfg.setup_http_port);
 
-    // If another instance of PhoneCam is already running on loopback, simply open its window.
+    // If another instance of PhoneCam is already running on loopback, restore/open its window.
     if TcpStream::connect(("127.0.0.1", cfg.setup_http_port))
         .await
         .is_ok()
     {
-        if !headless && !minimized {
+        if !headless && !minimized && !set_app_window_visible(true) {
             let _ = spawn_app_window(&desktop_url);
         }
         return;
@@ -96,7 +137,10 @@ async fn main() {
     runtime.spawn_background_update_check();
 
     if headless {
-        println!("PhoneCam v1.0.0 (headless) uruchomiony: {desktop_url}");
+        println!(
+            "PhoneCam v{} (headless) uruchomiony: {desktop_url}",
+            phonecam_core::CURRENT_VERSION
+        );
         let mut quit_rx = runtime.subscribe_quit();
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
@@ -108,15 +152,47 @@ async fn main() {
 
     let (tray_tx, mut tray_rx) = mpsc::unbounded_channel::<TrayCommand>();
     let tray_handle = spawn_tray(tray_tx.clone());
-    let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+    let ui_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+    let bg_vcam_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+    let setup_port = cfg.setup_http_port;
+    let receiver_token = runtime.receiver_token().await;
 
-    let open_ui = |slot: &Arc<Mutex<Option<Child>>>, url: &str, rt: PhoneCamRuntime| {
+    let start_bg_vcam = |bg_slot: &Arc<Mutex<Option<Child>>>, rt: &PhoneCamRuntime, tok: &str| {
+        if let Ok(mut g) = bg_slot.lock() {
+            if let Some(proc) = g.as_mut() {
+                if matches!(proc.try_wait(), Ok(None)) {
+                    return; // already running
+                }
+            }
+            if let Some(child) = spawn_background_vcam_worker(setup_port, tok) {
+                *g = Some(child);
+                rt.logs.info(
+                    "vcam",
+                    "Uruchomiono cichy odbiornik wirtualnej kamery w tle (zasobnik systemowy).",
+                );
+            }
+        }
+    };
+
+    let open_ui = |slot: &Arc<Mutex<Option<Child>>>,
+                   bg_slot: &Arc<Mutex<Option<Child>>>,
+                   url: &str,
+                   rt: PhoneCamRuntime,
+                   tok: String| {
+        // First try unhiding an already running app window (0 ms interruption!)
+        if set_app_window_visible(true) {
+            return;
+        }
+        // Otherwise stop headless background vcam worker so there's no duplicate receiver
+        kill_slot(bg_slot);
+
         if let Some(child) = spawn_app_window(url) {
             let started = std::time::Instant::now();
             if let Ok(mut g) = slot.lock() {
                 *g = Some(child);
             }
             let slot_wait = slot.clone();
+            let bg_wait = bg_slot.clone();
             tokio::spawn(async move {
                 let exited_quickly = tokio::task::spawn_blocking(move || {
                     loop {
@@ -144,16 +220,42 @@ async fn main() {
                 .await
                 .unwrap_or(true);
 
-                // If user disabled "minimize to tray" and closed the window normally, quit cleanly
-                if !exited_quickly && !rt.config.read().await.minimize_to_tray {
-                    rt.request_quit();
+                if !exited_quickly {
+                    let (min_to_tray, vcam_enabled) = {
+                        let c = rt.config.read().await;
+                        (c.minimize_to_tray, c.virtual_camera_enabled)
+                    };
+                    if !min_to_tray {
+                        rt.request_quit();
+                    } else if vcam_enabled {
+                        // Keep the Windows Virtual Camera LIVE in the background after closing the GUI!
+                        if let Ok(mut bg) = bg_wait.lock() {
+                            if let Some(worker) = spawn_background_vcam_worker(setup_port, &tok) {
+                                *bg = Some(worker);
+                                rt.logs.info(
+                                    "vcam",
+                                    "Okno zamknięte do zasobnika — kamera wirtualna działa dalej w tle.",
+                                );
+                            }
+                        }
+                    }
                 }
             });
         }
     };
 
-    if !minimized {
-        open_ui(&child_slot, &desktop_url, runtime.clone());
+    if minimized {
+        if runtime.config.read().await.virtual_camera_enabled {
+            start_bg_vcam(&bg_vcam_slot, &runtime, &receiver_token);
+        }
+    } else {
+        open_ui(
+            &ui_slot,
+            &bg_vcam_slot,
+            &desktop_url,
+            runtime.clone(),
+            receiver_token.clone(),
+        );
     }
 
     let mut quit_rx = runtime.subscribe_quit();
@@ -164,10 +266,19 @@ async fn main() {
             Some(cmd) = tray_rx.recv() => {
                 match cmd {
                     TrayCommand::OpenWindow => {
-                        open_ui(&child_slot, &desktop_url, runtime.clone());
+                        open_ui(&ui_slot, &bg_vcam_slot, &desktop_url, runtime.clone(), receiver_token.clone());
+                    }
+                    TrayCommand::HideWindow => {
+                        set_app_window_visible(false);
                     }
                     TrayCommand::TogglePrivacy => {
                         runtime.toggle_privacy_from_tray().await;
+                    }
+                    TrayCommand::ToggleFreeze => {
+                        runtime.toggle_freeze_from_tray().await;
+                    }
+                    TrayCommand::TriggerSnapshot => {
+                        runtime.trigger_snapshot_from_hotkey().await;
                     }
                     TrayCommand::NewPairingCode => {
                         let _ = runtime.hub.regenerate_pairing_code().await;
@@ -180,11 +291,8 @@ async fn main() {
         }
     }
 
-    if let Ok(mut g) = child_slot.lock() {
-        if let Some(mut c) = g.take() {
-            let _ = c.kill();
-        }
-    }
+    kill_slot(&bg_vcam_slot);
+    kill_slot(&ui_slot);
     tray_handle.shutdown();
     runtime.stop_lan_servers().await;
 }
