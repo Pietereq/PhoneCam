@@ -56,6 +56,8 @@ const I18N = {
     btn_save_preset: 'Zapisz preset',
     hk_title: 'Globalne skróty klawiszowe Windows',
     hk_sub: 'Kliknij przycisk skrótu, wciśnij dowolny klawisz lub kombinację na klawiaturze (np. F9, Ctrl+Shift+B, Numpad1), a potem kliknij „Zapisz skróty”.',
+    chk_title: 'Checklista połączenia i diagnostyka (1-klik per funkcja)',
+    chk_sub: 'Sprawdź każdy krok po kolei jednym kliknięciem — od razu zobaczysz, czy blokuje zapora, VPN, router czy certyfikat CA na telefonie.',
     trusted_title: 'Zaufane urządzenia iPhone (1-klik PWA bez QR)',
     set_pause_obs: 'Wstrzymaj podgląd w oknie, gdy OBS jest aktywny',
     set_tray: 'Minimalizuj do zasobnika (System Tray) przy zamknięciu okna',
@@ -92,6 +94,8 @@ const I18N = {
     btn_save_preset: 'Save Preset',
     hk_title: 'Global Windows Keyboard Shortcuts',
     hk_sub: 'Click a keybind button, press any key or combo on your keyboard (e.g. F9, Ctrl+Shift+B, Numpad1), then click Save Shortcuts.',
+    chk_title: 'Connection Checklist & 1-Click Diagnostics',
+    chk_sub: 'Verify and fix every requirement step by step to pinpoint Firewall, VPN, Router, or CA certificate issues.',
     trusted_title: 'Trusted iPhone Devices (1-Tap PWA without QR)',
     set_pause_obs: 'Pause window preview when OBS is active',
     set_tray: 'Minimize to System Tray when closing window',
@@ -497,6 +501,255 @@ function renderNetworkSection() {
   $('certValidTo').textContent = state.certificate.valid_to;
   $('certSan').textContent = [...state.certificate.san_hosts, ...state.certificate.san_ips].join(', ');
   $('certFp').textContent = state.certificate.ca_fingerprint_sha256;
+
+  renderDiagnosticChecklist();
+}
+
+function getChecklistItems() {
+  if (!state) return [];
+  const net = state.network || {};
+  const diag = state.diagnostics || {};
+  const vc = state.virtual_camera || {};
+  const sig = state.signaling || {};
+  const ifaces = net.interfaces || [];
+  const activeIface = ifaces.find((i) => i.ip === state.active_lan_ip) || ifaces[0];
+  const bestPhysical = ifaces.find((i) => i.has_default_gateway && !i.is_virtual) || ifaces.find((i) => !i.is_virtual);
+  const publicProfiles = (net.profiles || []).filter((p) => p.category === 'Public');
+  const thirdPartyFw = net.third_party_firewalls || [];
+  const vpns = net.active_vpn_adapters || [];
+
+  // 1. Server & local port probes
+  const serverOk = Boolean(state.https_running && diag.https_port_local_ok && diag.ca_http_port_local_ok);
+  const itemServer = {
+    status: serverOk ? 'ok' : state.https_running ? 'warn' : 'err',
+    title: `1. Serwer lokalny HTTPS (:${state.config.https_port}) i strona CA (:${state.config.setup_http_port})`,
+    detail: serverOk
+      ? `Nasłuchuje i odpowiada lokalnie na ${state.active_lan_ip}:${state.config.https_port} oraz :${state.config.setup_http_port}.`
+      : state.https_running
+        ? `Serwer działa, ale lokalny test portu (${state.active_lan_ip}) nie odpowiedział — kliknij „Testuj porty”.`
+        : 'Serwer jest zatrzymany — telefon nie może się połączyć.',
+    actionLabel: state.https_running ? 'Testuj porty' : 'Uruchom serwer',
+    actionPrimary: !state.https_running,
+    onAction: async () => {
+      if (!state.https_running) {
+        await api('/api/server/start', { method: 'POST' });
+      }
+      state = await api('/api/diagnostics/probe', { method: 'POST' });
+      renderState();
+      showToast('Wykonano test portów serwera.');
+    },
+  };
+
+  // 2. Physical LAN adapter (no VPN/WSL hijack)
+  const lanGood = Boolean(activeIface && !activeIface.is_virtual && activeIface.has_default_gateway);
+  const vpnNote = vpns.length > 0 ? ` Aktywne karty wirtualne/VPN: ${vpns.slice(0, 2).join(', ')} (jeśli VPN jest włączony, wyłącz go na próbę).` : '';
+  const itemLan = {
+    status: lanGood ? (vpns.length > 0 ? 'warn' : 'ok') : 'err',
+    title: '2. Karta sieciowa LAN (router) i brak konfliktu VPN',
+    detail: activeIface
+      ? (lanGood
+          ? `Wybrano fizyczną kartę „${activeIface.alias}” (${activeIface.ip}) z bramą routera.${vpnNote}`
+          : `UWAGA: Wybrano kartę „${activeIface.alias}” (${activeIface.ip}), która wygląda na wirtualną/VPN lub bez routera!${vpnNote}`)
+      : 'Nie wykryto żadnej aktywnej karty IPv4 LAN.',
+    actionLabel: (!lanGood && bestPhysical) ? `Przełącz na ${bestPhysical.alias}` : 'Odśwież karty',
+    actionPrimary: !lanGood && Boolean(bestPhysical),
+    onAction: async () => {
+      if (!lanGood && bestPhysical) {
+        await api('/api/config', { method: 'POST', body: JSON.stringify({ preferred_ip: bestPhysical.ip }) });
+        showToast(`Przełączono na fizyczną kartę ${bestPhysical.alias} (${bestPhysical.ip}).`);
+      }
+      state = await api('/api/diagnostics/probe', { method: 'POST' });
+      renderState();
+    },
+  };
+
+  // 3. Windows Network Profile (Private vs Public)
+  const profOk = publicProfiles.length === 0 && (net.profiles || []).length > 0;
+  const itemProf = {
+    status: profOk ? 'ok' : 'warn',
+    title: '3. Profil sieci Windows (Sieć prywatna)',
+    detail: profOk
+      ? `Wszystkie aktywne połączenia (${(net.profiles || []).map((p) => p.interface_alias).join(', ')}) mają profil Private.`
+      : `Karta w profilu Public: ${publicProfiles.map((p) => p.interface_alias).join(', ')} — Windows może domyślnie blokować telefony w sieci lokalnej.`,
+    actionLabel: profOk ? 'Otwórz Ustawienia' : 'Przełącz na Private (UAC)',
+    actionPrimary: !profOk,
+    onAction: async () => {
+      if (!profOk && publicProfiles[0]) {
+        showToast('Potwierdź okno Windows UAC, aby przełączyć sieć na Prywatną...');
+        try {
+          await api('/api/network/profile', {
+            method: 'POST',
+            body: JSON.stringify({ interface_index: publicProfiles[0].interface_index, private: true }),
+          });
+          showToast('Przełączono profil sieci na Private!');
+        } catch (err) {
+          showToast(`Nie udało się (${err.message}) — otwieram Ustawienia Windows.`);
+          await api('/api/network/open-settings', { method: 'POST' });
+        }
+        state = await api('/api/diagnostics/probe', { method: 'POST' });
+        renderState();
+      } else {
+        await api('/api/network/open-settings', { method: 'POST' });
+      }
+    },
+  };
+
+  // 4. Windows Firewall + 3rd-party Antivirus Firewall detection
+  const fwOk = Boolean(net.firewall?.rule_enabled) && thirdPartyFw.length === 0;
+  const itemFw = {
+    status: !net.firewall?.rule_enabled ? 'err' : thirdPartyFw.length > 0 ? 'warn' : 'ok',
+    title: '4. Zapora Windows (TCP + UDP WebRTC) i antywirus',
+    detail: !net.firewall?.rule_enabled
+      ? `Brak aktywnej reguły Windows Firewall dla portów ${state.config.https_port}/${state.config.setup_http_port}! Kliknij przycisk obok.`
+      : thirdPartyFw.length > 0
+        ? `Reguła Windows aktywna (${net.firewall.profile}), ALE wykryto zewnętrzny firewall: ${thirdPartyFw.join(', ')}! Dodaj tam wyjątek dla PhoneCam.exe i portów ${state.config.https_port}/${state.config.setup_http_port}.`
+        : `Aktywna reguła LocalSubnet (${net.firewall.profile}) dla portów ${net.firewall.ports} + WebRTC UDP.`,
+    actionLabel: net.firewall?.rule_enabled ? 'Napraw / odśwież (UAC)' : 'Włącz zaporę (UAC)',
+    actionPrimary: !net.firewall?.rule_enabled,
+    onAction: async () => {
+      showToast('Potwierdź UAC, aby dodać reguły TCP + UDP + PhoneCam.exe w Zaporze Windows...');
+      try {
+        await api('/api/network/quick-fix', { method: 'POST' });
+        showToast('Dodano reguły Zapory Windows (Private + Public, LocalSubnet)!');
+      } catch (err) {
+        showToast(`Błąd zapory: ${err.message}`);
+      }
+      state = await api('/api/diagnostics/probe', { method: 'POST' });
+      renderState();
+    },
+  };
+
+  // 5. TLS Certificate SAN covers current LAN IP
+  const certOk = Boolean(diag.cert_covers_active_ip);
+  const itemCert = {
+    status: certOk ? 'ok' : 'err',
+    title: '5. Lokalny certyfikat TLS (SAN zawiera obecne IP)',
+    detail: certOk
+      ? `Certyfikat zawiera adres ${state.active_lan_ip} (ważny do ${state.certificate.valid_to}).`
+      : `Certyfikat NIE zawiera bieżącego adresu ${state.active_lan_ip} — kliknij „Odnów certyfikat”.`,
+    actionLabel: 'Odnów certyfikat',
+    actionPrimary: !certOk,
+    onAction: async () => {
+      await api('/api/certs/renew', { method: 'POST' });
+      state = await api('/api/diagnostics/probe', { method: 'POST' });
+      renderState();
+      showToast('Odnowiono certyfikat serwera TLS.');
+    },
+  };
+
+  // 6. Live Phone Reachability Test (Did ANY packet from phone reach PC?)
+  const reached = (diag.http_ca_hits || 0) > 0 || (diag.https_tcp_hits || 0) > 0 || sig.phone_connected;
+  const itemReach = {
+    status: reached ? 'ok' : 'idle',
+    title: '6. Test na żywo: czy telefon dociera do tego PC w sieci LAN?',
+    detail: reached
+      ? `TAK! Wykryto ruch z telefonu (${diag.last_peer_ip || 'LAN'}): strona CA = ${diag.http_ca_hits || 0}, TCP HTTPS = ${diag.https_tcp_hits || 0}. Router i firewall przepuszczają ruch!`
+      : `Brak połączeń z telefonu (0). Otwórz na telefonie ${state.urls.ca_setup_ip_url} — jeśli licznik dalej wynosi 0, blokuje router (AP Isolation / Wi-Fi dla gości), inna podsieć, VPN lub zewnętrzny antywirus.`,
+    actionLabel: reached ? 'Resetuj licznik' : 'Pokaż QR (CA)',
+    actionPrimary: false,
+    onAction: async () => {
+      if (reached) {
+        await api('/api/diagnostics/reset', { method: 'POST' });
+        await refreshState(false);
+        showToast('Wyzerowano liczniki ruchu z telefonu.');
+      } else {
+        qrMode = 'ca';
+        switchTab('monitor');
+        renderQrSection();
+      }
+    },
+  };
+
+  // 7. Live HTTPS / CA Trust Verification
+  const httpsOk = (diag.https_ok_hits || 0) > 0 || sig.phone_connected;
+  const hasTlsErr = (diag.tls_errors || 0) > 0 && !httpsOk;
+  const itemTls = {
+    status: httpsOk ? 'ok' : hasTlsErr ? 'err' : 'idle',
+    title: '7. Test zaufania HTTPS / Certyfikatu CA na telefonie',
+    detail: httpsOk
+      ? `Zweryfikowano HTTPS z telefonu (${diag.https_ok_hits || 1} poprawnych otwarć /phone${sig.phone_connected ? ' · POŁĄCZONO' : ''}).`
+      : hasTlsErr
+        ? `Telefon DOTARŁ do PC (${diag.last_peer_ip || 'LAN'}), ale odrzucił certyfikat TLS (${diag.tls_errors}×)! Na iPhonie włącz: Ustawienia → Ogólne → To urządzenie → Zaufanie certyfikatom → PhoneCam Local Root CA.`
+        : 'Oczekuje na otwarcie strony HTTPS na telefonie (krok 2 Kreatora).',
+    actionLabel: 'Otwórz Kreator CA',
+    actionPrimary: hasTlsErr,
+    onAction: () => $('wizardModal').classList.remove('hidden'),
+  };
+
+  // 8. Virtual Camera + App Browser Window
+  const browserName = diag.app_browser_detected;
+  const vcamOk = Boolean(vc.driver_installed && state.config.virtual_camera_enabled);
+  const itemApp = {
+    status: (vcamOk && browserName) ? 'ok' : 'warn',
+    title: '8. Wirtualna kamera Windows i okno aplikacji',
+    detail: `Kamera Win: ${vc.driver_installed ? (state.config.virtual_camera_enabled ? `Gotowa (${vc.device_name})` : 'Wyłączona') : 'Brak sterownika'} · Okno aplikacji: ${browserName ? `Wykryto ${browserName}` : 'Brak Edge/Chrome/Brave (używa zwykłej przeglądarki)'}.`,
+    actionLabel: !vc.driver_installed ? 'Zarejestruj (UAC)' : (!state.config.virtual_camera_enabled ? 'Włącz kamerę' : 'Otwórz zakładkę'),
+    actionPrimary: !vc.driver_installed,
+    onAction: async () => {
+      if (!vc.driver_installed) {
+        $('btnInstallVcam').click();
+      } else if (!state.config.virtual_camera_enabled) {
+        await api('/api/vcam/toggle', { method: 'POST', body: JSON.stringify({ enabled: true }) });
+        await refreshState(false);
+        showToast('Włączono wirtualną kamerę Windows.');
+      } else {
+        switchTab('obs');
+      }
+    },
+  };
+
+  return [itemServer, itemLan, itemProf, itemFw, itemCert, itemReach, itemTls, itemApp];
+}
+
+function renderDiagnosticChecklist() {
+  const host = $('diagnosticChecklist');
+  const badge = $('checklistScoreBadge');
+  if (!host || !state) return;
+  const items = getChecklistItems();
+  const okCount = items.filter((i) => i.status === 'ok').length;
+  const hasErr = items.some((i) => i.status === 'err');
+
+  if (badge) {
+    badge.textContent = `${okCount} / ${items.length} OK`;
+    badge.className = `status-tag ${okCount === items.length ? 'ok' : hasErr ? 'err' : 'warn'}`;
+  }
+
+  host.innerHTML = '';
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = `chk-row chk-${item.status}`;
+    const iconChar = item.status === 'ok' ? '✓' : item.status === 'err' ? '✕' : item.status === 'warn' ? '!' : '○';
+    row.innerHTML = `
+      <div class="chk-icon">${iconChar}</div>
+      <div class="chk-main">
+        <div class="chk-title">${item.title}</div>
+        <div class="chk-detail">${item.detail}</div>
+      </div>
+      <div class="chk-actions">
+        <button type="button" class="btn btn-sm ${item.actionPrimary ? 'btn-primary' : ''}">${item.actionLabel}</button>
+      </div>
+    `;
+    row.querySelector('button').addEventListener('click', item.onAction);
+    host.appendChild(row);
+  }
+}
+
+function buildDiagnosticReportText() {
+  if (!state) return 'Brak danych diagnostycznych.';
+  const items = getChecklistItems();
+  const net = state.network || {};
+  const diag = state.diagnostics || {};
+  const lines = [
+    `=== PhoneCam v${state.version || '?'} — Raport diagnostyczny (bez sekretów) ===`,
+    `Host: ${net.hostname || '?'} | Aktywne IP LAN: ${state.active_lan_ip} | Porty: HTTPS :${state.config.https_port}, CA HTTP :${state.config.setup_http_port}`,
+    `Interfejsy: ${(net.interfaces || []).map((i) => `${i.alias}=${i.ip}${i.has_default_gateway ? '[GW]' : ''}${i.is_virtual ? '[VIRT]' : ''}`).join(', ') || 'brak'}`,
+    `Zewnętrzne firewalle: ${(net.third_party_firewalls || []).join(', ') || 'brak'}`,
+    `Ruch z telefonu: CA_HTTP=${diag.http_ca_hits || 0}, HTTPS_TCP=${diag.https_tcp_hits || 0}, HTTPS_OK=${diag.https_ok_hits || 0}, TLS_ERR=${diag.tls_errors || 0}, LastPeer=${diag.last_peer_ip || 'brak'}`,
+    diag.last_tls_error ? `Ostatni błąd TLS: ${diag.last_tls_error}` : null,
+    '--- Checklista ---',
+    ...items.map((i) => `[${i.status.toUpperCase()}] ${i.title} — ${i.detail}`),
+  ].filter(Boolean);
+  return lines.join('\n');
 }
 
 function renderState() {
@@ -833,7 +1086,61 @@ function wireEvents() {
   for (const btn of document.querySelectorAll('.tab')) {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   }
-  $('btnGoNetwork').addEventListener('click', () => switchTab('network'));
+  $('btnGoNetwork').addEventListener('click', async () => {
+    switchTab('network');
+    $('checklistCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    try {
+      state = await api('/api/diagnostics/probe', { method: 'POST' });
+      renderState();
+    } catch {}
+  });
+
+  $('btnRunDiagProbe').addEventListener('click', async () => {
+    const btn = $('btnRunDiagProbe');
+    btn.disabled = true;
+    try {
+      state = await api('/api/diagnostics/probe', { method: 'POST' });
+      renderState();
+      showToast('Zakończono sprawdzanie wszystkich punktów checklisty.');
+    } catch (err) {
+      showToast(`Błąd diagnostyki: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btnAutoFixAll').addEventListener('click', async () => {
+    const btn = $('btnAutoFixAll');
+    btn.disabled = true;
+    showToast('Naprawiam serwer, kartę LAN, profil Private i Zaporę Windows (potwierdź UAC)...');
+    try {
+      const ifaces = state?.network?.interfaces || [];
+      const bestPhys = ifaces.find((i) => i.has_default_gateway && !i.is_virtual);
+      if (bestPhys && bestPhys.ip !== state.active_lan_ip) {
+        await api('/api/config', { method: 'POST', body: JSON.stringify({ preferred_ip: bestPhys.ip }) });
+      }
+      if (!state?.https_running) {
+        await api('/api/server/start', { method: 'POST' });
+      }
+      await api('/api/network/quick-fix', { method: 'POST' });
+      if (!state?.diagnostics?.cert_covers_active_ip) {
+        await api('/api/certs/renew', { method: 'POST' });
+      }
+      state = await api('/api/diagnostics/probe', { method: 'POST' });
+      renderState();
+      showToast('Gotowe! Wszystkie automatyczne poprawki sieciowe zostały zastosowane.');
+    } catch (err) {
+      showToast(`Część napraw nie powiodła się: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('btnCopyDiagReport').addEventListener('click', async () => {
+    const report = buildDiagnosticReportText();
+    await navigator.clipboard.writeText(report);
+    showToast('Skopiowano raport diagnostyczny (bez sekretów) — możesz go wkleić na Discorda.');
+  });
   $('btnEditHotkeysLink').addEventListener('click', () => {
     switchTab('network');
     $('hotkeysCard')?.scrollIntoView({ behavior: 'smooth', block: 'center' });

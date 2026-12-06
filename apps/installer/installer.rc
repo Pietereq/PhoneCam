@@ -1,8 +1,8 @@
 1 ICON "../../assets/PhoneCam.ico"
 
 1 VERSIONINFO
-FILEVERSION     1,1,2,0
-PRODUCTVERSION  1,1,2,0
+FILEVERSION     1,1,3,0
+PRODUCTVERSION  1,1,3,0
 FILEOS          0x40004
 FILETYPE        0x1
 BEGIN
@@ -11,12 +11,12 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName",      "Pietereq / PhoneCam"
-      VALUE "FileDescription",  "Instalator PhoneCam v1.1.2 dla Windows 11"
-      VALUE "FileVersion",      "1.1.2.0"
+      VALUE "FileDescription",  "Instalator PhoneCam v1.1.3 dla Windows 11"
+      VALUE "FileVersion",      "1.1.3.0"
       VALUE "InternalName",     "PhoneCam-Setup"
-      VALUE "OriginalFilename", "PhoneCam-Setup-1.1.2.exe"
+      VALUE "OriginalFilename", "PhoneCam-Setup-1.1.3.exe"
       VALUE "ProductName",      "PhoneCam Installer"
-      VALUE "ProductVersion",   "1.1.2"
+      VALUE "ProductVersion",   "1.1.3"
     END
   END
   BLOCK "VarFileInfo"

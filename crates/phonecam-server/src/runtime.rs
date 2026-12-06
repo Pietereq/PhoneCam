@@ -13,11 +13,11 @@ use hyper_util::service::TowerToHyperService;
 use phonecam_core::{
     AppConfig, CameraFacing, FpsMode, HotkeyConfig, LogRing, SavedFxPreset, StudioEffects,
     SystemNetworkSnapshot, TrustedDevice, UpdateStatus, VideoQuality, VirtualCameraInfo,
-    VirtualCameraWriter, apply_firewall_rule, check_github_update, download_and_launch_installer,
-    inspect_virtual_camera_driver, inspect_windows_network, is_windows_startup_enabled,
-    open_url_in_browser, open_windows_ethernet_settings, quick_fix_private_and_firewall,
-    register_virtual_camera_driver, rename_virtual_camera_device, set_network_profile_category,
-    set_windows_startup,
+    VirtualCameraWriter, apply_firewall_rule, check_github_update, detect_app_browser_name,
+    download_and_launch_installer, inspect_virtual_camera_driver, inspect_windows_network,
+    is_windows_startup_enabled, open_url_in_browser, open_windows_ethernet_settings,
+    quick_fix_private_and_firewall, register_virtual_camera_driver, rename_virtual_camera_device,
+    set_network_profile_category, set_windows_startup,
 };
 use phonecam_security::{
     CertificateBundle, CertificateMetadata, ensure_certificates, generate_session_token,
@@ -28,8 +28,8 @@ use qrcode::{QrCode, render::svg};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::net::TcpListener;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio_rustls::TlsAcceptor;
 
@@ -56,12 +56,27 @@ pub struct OnboardingTelemetry {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct DiagnosticsSnapshot {
+    pub https_port_local_ok: bool,
+    pub ca_http_port_local_ok: bool,
+    pub cert_covers_active_ip: bool,
+    pub app_browser_detected: Option<String>,
+    pub http_ca_hits: u64,
+    pub https_tcp_hits: u64,
+    pub https_ok_hits: u64,
+    pub tls_errors: u64,
+    pub last_peer_ip: Option<String>,
+    pub last_tls_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct FullStateResponse {
     pub version: String,
     pub https_running: bool,
     pub active_lan_ip: String,
     pub has_custom_brb_image: bool,
     pub onboarding: OnboardingTelemetry,
+    pub diagnostics: DiagnosticsSnapshot,
     pub config: AppConfig,
     pub network: SystemNetworkSnapshot,
     pub certificate: CertificateMetadata,
@@ -99,6 +114,15 @@ pub struct PhoneCamRuntime {
     hotkeys_tx: watch::Sender<HotkeyConfig>,
     ca_profile_downloaded: Arc<AtomicBool>,
     https_phone_verified: Arc<AtomicBool>,
+    app_browser_detected: Option<String>,
+    http_ca_hits: Arc<AtomicU64>,
+    https_tcp_hits: Arc<AtomicU64>,
+    https_ok_hits: Arc<AtomicU64>,
+    tls_errors: Arc<AtomicU64>,
+    last_peer_ip: Arc<RwLock<Option<String>>>,
+    last_tls_error: Arc<RwLock<Option<String>>>,
+    https_port_local_ok: Arc<AtomicBool>,
+    ca_http_port_local_ok: Arc<AtomicBool>,
 }
 
 fn generate_qr_svg(content: &str) -> String {
@@ -165,6 +189,7 @@ impl PhoneCamRuntime {
 
         let (quit_tx, _quit_rx) = watch::channel(false);
         let (hotkeys_tx, _hotkeys_rx) = watch::channel(config.hotkeys.clone());
+        let app_browser_detected = detect_app_browser_name();
 
         Ok(Self {
             config: Arc::new(RwLock::new(config)),
@@ -185,7 +210,49 @@ impl PhoneCamRuntime {
             hotkeys_tx,
             ca_profile_downloaded: Arc::new(AtomicBool::new(false)),
             https_phone_verified: Arc::new(AtomicBool::new(false)),
+            app_browser_detected,
+            http_ca_hits: Arc::new(AtomicU64::new(0)),
+            https_tcp_hits: Arc::new(AtomicU64::new(0)),
+            https_ok_hits: Arc::new(AtomicU64::new(0)),
+            tls_errors: Arc::new(AtomicU64::new(0)),
+            last_peer_ip: Arc::new(RwLock::new(None)),
+            last_tls_error: Arc::new(RwLock::new(None)),
+            https_port_local_ok: Arc::new(AtomicBool::new(false)),
+            ca_http_port_local_ok: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub async fn run_local_port_probes(&self) {
+        let ip = self.active_lan_ip().await;
+        let (https_port, setup_port) = {
+            let cfg = self.config.read().await;
+            (cfg.https_port, cfg.setup_http_port)
+        };
+        let https_ok = tokio::time::timeout(
+            std::time::Duration::from_millis(700),
+            TcpStream::connect((ip.as_str(), https_port)),
+        )
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false);
+        let ca_ok = tokio::time::timeout(
+            std::time::Duration::from_millis(700),
+            TcpStream::connect((ip.as_str(), setup_port)),
+        )
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false);
+        self.https_port_local_ok.store(https_ok, Ordering::Relaxed);
+        self.ca_http_port_local_ok.store(ca_ok, Ordering::Relaxed);
+    }
+
+    pub async fn reset_diagnostics_counters(&self) {
+        self.http_ca_hits.store(0, Ordering::Relaxed);
+        self.https_tcp_hits.store(0, Ordering::Relaxed);
+        self.https_ok_hits.store(0, Ordering::Relaxed);
+        self.tls_errors.store(0, Ordering::Relaxed);
+        *self.last_peer_ip.write().await = None;
+        *self.last_tls_error.write().await = None;
     }
 
     pub fn subscribe_quit(&self) -> watch::Receiver<bool> {
@@ -427,6 +494,10 @@ impl PhoneCamRuntime {
             let app = https_router.clone();
             let mut rx = shutdown_rx.clone();
             let logs = self.logs.clone();
+            let tcp_hits = self.https_tcp_hits.clone();
+            let tls_errs = self.tls_errors.clone();
+            let last_peer = self.last_peer_ip.clone();
+            let last_tls_err = self.last_tls_error.clone();
             logs.info("server", format!("Serwer HTTPS nasłuchuje na https://{addr}/ (główne IP LAN: {lan_ip})"));
 
             tokio::spawn(async move {
@@ -440,18 +511,32 @@ impl PhoneCamRuntime {
                             let acceptor = acceptor.clone();
                             let app = app.clone();
                             let conn_logs = logs.clone();
+                            let tcp_hits = tcp_hits.clone();
+                            let tls_errs = tls_errs.clone();
+                            let last_peer = last_peer.clone();
+                            let last_tls_err = last_tls_err.clone();
                             tokio::spawn(async move {
-                                conn_logs.info(
-                                    "tcp",
-                                    format!("Połączenie przychodzące HTTPS od {}", peer.ip()),
-                                );
+                                let peer_ip = peer.ip();
+                                let is_external_lan = !peer_ip.is_loopback();
+                                if is_external_lan {
+                                    tcp_hits.fetch_add(1, Ordering::Relaxed);
+                                    *last_peer.write().await = Some(peer_ip.to_string());
+                                    conn_logs.info(
+                                        "tcp",
+                                        format!("Połączenie przychodzące HTTPS od {}", peer_ip),
+                                    );
+                                }
                                 let tls_stream = match acceptor.accept(tcp_stream).await {
                                     Ok(s) => s,
                                     Err(e) => {
-                                        conn_logs.warn(
-                                            "tls",
-                                            format!("Odrzucony handshake TLS od {}: {e}", peer.ip()),
-                                        );
+                                        if is_external_lan {
+                                            tls_errs.fetch_add(1, Ordering::Relaxed);
+                                            *last_tls_err.write().await = Some(e.to_string());
+                                            conn_logs.warn(
+                                                "tls",
+                                                format!("Odrzucony handshake TLS od {}: {e}", peer_ip),
+                                            );
+                                        }
                                         return;
                                     }
                                 };
@@ -504,6 +589,8 @@ impl PhoneCamRuntime {
         }
 
         *handle_guard = Some(LanServerHandle { shutdown_tx });
+        drop(handle_guard);
+        self.run_local_port_probes().await;
         Ok(())
     }
 
@@ -573,6 +660,21 @@ impl PhoneCamRuntime {
             ca_svg: generate_qr_svg(&ca_setup_ip_url),
         };
 
+        let cert_covers_active_ip = cert_meta.san_ips.iter().any(|ip| ip == &active_ip);
+        let diagnostics = DiagnosticsSnapshot {
+            https_port_local_ok: https_running && self.https_port_local_ok.load(Ordering::Relaxed),
+            ca_http_port_local_ok: https_running
+                && self.ca_http_port_local_ok.load(Ordering::Relaxed),
+            cert_covers_active_ip,
+            app_browser_detected: self.app_browser_detected.clone(),
+            http_ca_hits: self.http_ca_hits.load(Ordering::Relaxed),
+            https_tcp_hits: self.https_tcp_hits.load(Ordering::Relaxed),
+            https_ok_hits: self.https_ok_hits.load(Ordering::Relaxed),
+            tls_errors: self.tls_errors.load(Ordering::Relaxed),
+            last_peer_ip: self.last_peer_ip.read().await.clone(),
+            last_tls_error: self.last_tls_error.read().await.clone(),
+        };
+
         FullStateResponse {
             version: phonecam_core::CURRENT_VERSION.to_string(),
             https_running,
@@ -582,6 +684,7 @@ impl PhoneCamRuntime {
                 ca_profile_downloaded: self.ca_profile_downloaded.load(Ordering::Relaxed),
                 https_phone_verified: self.https_phone_verified.load(Ordering::Relaxed),
             },
+            diagnostics,
             config: cfg,
             network: net,
             certificate: cert_meta,
@@ -608,6 +711,7 @@ impl PhoneCamRuntime {
                 "/phone",
                 get(|State(rt): State<PhoneCamRuntime>| async move {
                     rt.https_phone_verified.store(true, Ordering::Relaxed);
+                    rt.https_ok_hits.fetch_add(1, Ordering::Relaxed);
                     rt.logs.info("https", "Otwarto stronę kamery /phone przez HTTPS (TLS zweryfikowany).");
                     Html(assets::PHONE_HTML)
                 }),
@@ -733,6 +837,8 @@ impl PhoneCamRuntime {
             .route("/api/presets/save", post(api_preset_save_handler))
             .route("/api/presets/delete", post(api_preset_delete_handler))
             .route("/api/hotkeys", post(api_hotkeys_handler))
+            .route("/api/diagnostics/probe", post(api_diagnostics_probe_handler))
+            .route("/api/diagnostics/reset", post(api_diagnostics_reset_handler))
             .route("/api/app/quit", post(api_app_quit_handler))
             .route("/api/camera/facing", post(api_facing_handler))
             .route("/api/camera/disconnect", post(api_disconnect_handler))
@@ -876,6 +982,7 @@ async fn health_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse 
 }
 
 async fn ca_setup_page_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {
+    rt.http_ca_hits.fetch_add(1, Ordering::Relaxed);
     let mdns = rt.network.read().await.mdns_host.clone();
     let ip = rt.active_lan_ip().await;
     let port = rt.config.read().await.https_port;
@@ -1499,6 +1606,18 @@ async fn api_hotkeys_handler(
         ),
     );
     Json(serde_json::json!({ "ok": true, "hotkeys": clean }))
+}
+
+async fn api_diagnostics_probe_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {
+    rt.refresh_network_snapshot().await;
+    rt.run_local_port_probes().await;
+    rt.refresh_vcam_driver_info().await;
+    Json(rt.full_state(false).await)
+}
+
+async fn api_diagnostics_reset_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {
+    rt.reset_diagnostics_counters().await;
+    Json(serde_json::json!({ "ok": true }))
 }
 
 async fn api_app_quit_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {

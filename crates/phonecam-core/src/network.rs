@@ -45,6 +45,10 @@ pub struct SystemNetworkSnapshot {
     pub interfaces: Vec<NetworkInterfaceInfo>,
     pub profiles: Vec<NetworkProfileInfo>,
     pub firewall: FirewallStatus,
+    #[serde(default)]
+    pub third_party_firewalls: Vec<String>,
+    #[serde(default)]
+    pub active_vpn_adapters: Vec<String>,
     pub mdns_allowed: bool,
     pub warnings: Vec<String>,
 }
@@ -164,7 +168,8 @@ $ruleObj = if ($activeRule) {{
   @{{ rule_present = $false; rule_enabled = $false; profile = 'None'; ports = '{https_port},{setup_port}' }}
 }}
 $mdns = @(Get-NetFirewallRule -DisplayName '*mDNS*' -ErrorAction SilentlyContinue | Where-Object {{ $_.Direction.ToString() -eq 'Inbound' -and $_.Enabled.ToString() -eq 'True' }})
-@{{ profiles = $profiles; firewall = $ruleObj; mdns_allowed = ($mdns.Count -gt 0) }} | ConvertTo-Json -Depth 4 -Compress
+$fwProds = @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct -ErrorAction SilentlyContinue | ForEach-Object {{ [string]$_.displayName }} | Where-Object {{ $_ -and ($_ -notmatch 'Windows Defender') }} | Select-Object -Unique)
+@{{ profiles = $profiles; firewall = $ruleObj; mdns_allowed = ($mdns.Count -gt 0); third_party_firewalls = $fwProds }} | ConvertTo-Json -Depth 4 -Compress
 "#
     );
 
@@ -175,14 +180,16 @@ $mdns = @(Get-NetFirewallRule -DisplayName '*mDNS*' -ErrorAction SilentlyContinu
         firewall: FirewallStatus,
         #[serde(default)]
         mdns_allowed: bool,
+        #[serde(default)]
+        third_party_firewalls: Vec<String>,
     }
 
     let parsed = hidden_powershell(&ps)
         .ok()
         .and_then(|raw| serde_json::from_str::<RawInspect>(&raw).ok());
 
-    let (profiles, firewall, mdns_allowed) = match parsed {
-        Some(p) => (p.profiles, p.firewall, p.mdns_allowed),
+    let (profiles, firewall, mdns_allowed, third_party_firewalls) = match parsed {
+        Some(p) => (p.profiles, p.firewall, p.mdns_allowed, p.third_party_firewalls),
         None => (
             Vec::new(),
             FirewallStatus {
@@ -192,8 +199,15 @@ $mdns = @(Get-NetFirewallRule -DisplayName '*mDNS*' -ErrorAction SilentlyContinu
                 ports: format!("{https_port},{setup_port}"),
             },
             false,
+            Vec::new(),
         ),
     };
+
+    let active_vpn_adapters: Vec<String> = interfaces
+        .iter()
+        .filter(|i| i.is_virtual)
+        .map(|i| format!("{} ({})", i.alias, i.ip))
+        .collect();
 
     let mut warnings = Vec::new();
     for prof in &profiles {
@@ -209,6 +223,14 @@ $mdns = @(Get-NetFirewallRule -DisplayName '*mDNS*' -ErrorAction SilentlyContinu
             "Zapora Windows nie ma aktywnej reguły PhoneCam dla portów TCP {https_port}/{setup_port}."
         ));
     }
+    if !third_party_firewalls.is_empty() {
+        warnings.push(format!(
+            "Wykryto zewnętrzny firewall: {} — upewnij się, że nie blokuje portów TCP {}/{} i UDP w sieci LAN.",
+            third_party_firewalls.join(", "),
+            https_port,
+            setup_port
+        ));
+    }
     if interfaces.is_empty() {
         warnings.push("Nie wykryto aktywnego interfejsu sieci lokalnej IPv4.".to_string());
     }
@@ -219,6 +241,8 @@ $mdns = @(Get-NetFirewallRule -DisplayName '*mDNS*' -ErrorAction SilentlyContinu
         interfaces,
         profiles,
         firewall,
+        third_party_firewalls,
+        active_vpn_adapters,
         mdns_allowed,
         warnings,
     }
@@ -275,11 +299,59 @@ pub fn open_windows_ethernet_settings() -> Result<(), String> {
         .map_err(|e| format!("Nie udało się otworzyć Ustawień sieci Windows: {e}"))
 }
 
+/// Detects which Chromium app-mode browser is available on this Windows machine (for diagnostics).
+pub fn detect_app_browser_name() -> Option<String> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let mut checks: Vec<(&str, std::path::PathBuf)> = vec![
+        ("Microsoft Edge", std::path::PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")),
+        ("Microsoft Edge", std::path::PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe")),
+        ("Google Chrome", std::path::PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe")),
+        ("Google Chrome", std::path::PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe")),
+        ("Brave", std::path::PathBuf::from(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe")),
+        ("Brave", std::path::PathBuf::from(r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe")),
+        ("Vivaldi", std::path::PathBuf::from(r"C:\Program Files\Vivaldi\Application\vivaldi.exe")),
+    ];
+    if !local.is_empty() {
+        let lb = std::path::PathBuf::from(&local);
+        checks.push(("Microsoft Edge (User)", lb.join(r"Microsoft\Edge\Application\msedge.exe")));
+        checks.push(("Google Chrome (User)", lb.join(r"Google\Chrome\Application\chrome.exe")));
+        checks.push(("Brave (User)", lb.join(r"BraveSoftware\Brave-Browser\Application\brave.exe")));
+        checks.push(("Vivaldi (User)", lb.join(r"Vivaldi\Application\vivaldi.exe")));
+        checks.push(("Opera GX", lb.join(r"Programs\Opera GX\opera.exe")));
+        checks.push(("Opera", lb.join(r"Programs\Opera\opera.exe")));
+    }
+    for (name, p) in checks {
+        if p.exists() {
+            return Some(name.to_string());
+        }
+    }
+    for base in [
+        r"C:\Program Files (x86)\Microsoft\EdgeCore",
+        r"C:\Program Files\Microsoft\EdgeCore",
+    ] {
+        if let Ok(entries) = std::fs::read_dir(base) {
+            if entries.flatten().any(|e| e.path().join("msedge.exe").exists()) {
+                return Some("Microsoft EdgeCore".to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Switches active Public LAN profiles to Private (best-effort, never aborting on virtual adapters)
-/// AND creates both TCP (8443,8080) and WebRTC LAN UDP LocalSubnet Firewall rules on Private+Public profiles.
+/// AND creates both TCP (8443,8080), WebRTC LAN UDP, and PhoneCam.exe program Firewall rules on Private+Public profiles.
 pub fn quick_fix_private_and_firewall(https_port: u16, setup_port: u16) -> Result<(), String> {
+    let exe_rule = std::env::current_exe()
+        .ok()
+        .map(|p| {
+            let s = p.display().to_string().replace('\'', "''");
+            format!(
+                "; New-NetFirewallRule -DisplayName 'PhoneCam App (LAN)' -Direction Inbound -Program '{s}' -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction SilentlyContinue | Out-Null"
+            )
+        })
+        .unwrap_or_default();
     let cmd = format!(
-        "Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object {{ $_.IPv4Connectivity -ne 'Disconnected' -and $_.NetworkCategory.ToString() -eq 'Public' }} | ForEach-Object {{ Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue }}; Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction Stop | Out-Null; New-NetFirewallRule -DisplayName 'PhoneCam LAN WebRTC (UDP)' -Direction Inbound -Protocol UDP -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction SilentlyContinue | Out-Null"
+        "Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object {{ $_.IPv4Connectivity -ne 'Disconnected' -and $_.NetworkCategory.ToString() -eq 'Public' }} | ForEach-Object {{ Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue }}; Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction Stop | Out-Null; New-NetFirewallRule -DisplayName 'PhoneCam LAN WebRTC (UDP)' -Direction Inbound -Protocol UDP -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction SilentlyContinue | Out-Null{exe_rule}"
     );
     run_elevated_powershell(&cmd)
 }

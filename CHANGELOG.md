@@ -5,6 +5,24 @@ Format wzorowany na [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), a 
 
 ---
 
+## [1.1.3] — 2026-12-06
+
+Interaktywna 8-punktowa **Checklista połączenia i diagnostyka (1-klik per funkcja)** w zakładce *Sieć i Firewall* ułatwiająca natychmiastowe namierzenie problemu z połączeniem telefonu.
+
+### Dodane
+- **8-punktowa Checklista diagnostyczna (1-klik per funkcja):**
+  1. Aktywny test portów lokalnych HTTPS (`:8443`) i CA HTTP (`:8080`) na bieżącym IP (`POST /api/diagnostics/probe`).
+  2. Weryfikacja fizycznej karty sieciowej z bramą routera + wykrywanie aktywnych kart wirtualnych/VPN.
+  3. Status profilu sieci Windows (`Private` vs `Public`) z przyciskiem *Przełącz na Private (UAC)*.
+  4. Status reguł Zapory Windows (TCP + UDP WebRTC + reguła programu `PhoneCam.exe`) oraz **wykrywanie zewnętrznych firewalli/antywirusów** (ESET, Avast, Kaspersky, Bitdefender, Norton itp. przez `SecurityCenter2`).
+  5. Weryfikacja, czy lokalny certyfikat TLS zawiera bieżące IP LAN w SAN (z przyciskiem *Odnów certyfikat*).
+  6. **Żywy detektor dotarcia telefonu do PC** — licznik pakietów na porcie CA `:8080` i TCP `:8443` wraz z ostatnim adresem IP telefonu (natychmiast odróżnia blokadę routera/AP Isolation/antywirusa od braku zaufania certyfikatu CA).
+  7. **Żywy test zaufania HTTPS / TLS** — jeśli telefon dotarł do PC, ale odrzucił handshake TLS, pokazuje dokładnie przyczynę i otwiera Kreator CA.
+  8. Status Wirtualnej Kamery Windows + wykrytej przeglądarki okna aplikacji (Edge/Chrome/Brave/Vivaldi/EdgeCore).
+- Przyciski **„Sprawdź wszystko”**, **„Napraw wszystko (UAC)”** oraz **„Kopiuj raport”** (kopiuje czysty raport diagnostyczny bez sekretów gotowy do wklejenia na Discorda).
+
+---
+
 ## [1.1.2] — 2026-12-06
 
 Poprawka wbudowanego aktualizatora (SHA-256 bez UTF-8 BOM) oraz pełny edytor własnych globalnych skrótów klawiszowych.

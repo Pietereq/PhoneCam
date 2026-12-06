@@ -57,10 +57,6 @@ mod win32 {
     pub const SW_HIDE: i32 = 0;
     pub const SW_RESTORE: i32 = 9;
 
-    pub const MOD_ALT: u32 = 0x0001;
-    pub const MOD_CONTROL: u32 = 0x0002;
-    pub const MOD_NOREPEAT: u32 = 0x4000;
-
     pub const HK_PRIVACY: i32 = 9001; // Ctrl+Alt+P
     pub const HK_FREEZE: i32 = 9002;  // Ctrl+Alt+F
     pub const HK_SNAPSHOT: i32 = 9003; // Ctrl+Alt+S
