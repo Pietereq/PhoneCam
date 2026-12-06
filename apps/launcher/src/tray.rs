@@ -414,7 +414,8 @@ pub fn spawn_tray(tx: UnboundedSender<TrayCommand>) -> TrayHandle {
 
         let h_icon = win32::LoadIconW(h_inst, 1usize as *const u16);
         let mut tip = [0u16; 128];
-        for (i, ch) in "PhoneCam v1.1.0 — Bezprzewodowa kamera iPhone"
+        let tip_str = format!("PhoneCam v{} — Bezprzewodowa kamera iPhone", env!("CARGO_PKG_VERSION"));
+        for (i, ch) in tip_str
             .encode_utf16()
             .take(127)
             .enumerate()

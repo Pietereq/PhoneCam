@@ -1,6 +1,6 @@
 # Winget manifest template for PhoneCam (https://github.com/microsoft/winget-pkgs)
 PackageIdentifier: Pietereq.PhoneCam
-PackageVersion: 1.1.0
+PackageVersion: 1.1.1
 PackageLocale: pl-PL
 Publisher: Pietereq
 PublisherUrl: https://github.com/Pietereq
@@ -21,8 +21,8 @@ Installers:
   - Architecture: x64
     InstallerType: exe
     Scope: user
-    InstallerUrl: https://github.com/Pietereq/PhoneCam/releases/download/v1.1.0/PhoneCam-Setup-1.1.0.exe
-    InstallerSha256: 30aaf78ce6c99a04d778250e660c294206db2a3ac5056a62aec0c8eab4db25f5
+    InstallerUrl: https://github.com/Pietereq/PhoneCam/releases/download/v1.1.1/PhoneCam-Setup-1.1.1.exe
+    InstallerSha256: 92c2309f6f6ebcacd9cfc5888edc82d0726528c7e7617aa4fd33b6803be4cf18
     InstallerSwitches:
       Silent: --silent --no-launch
       SilentWithProgress: --silent --no-launch

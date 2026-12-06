@@ -384,24 +384,43 @@ impl PhoneCamRuntime {
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        // Bind HTTPS on selected LAN IP + 127.0.0.1
-        let mut https_addrs = vec![SocketAddr::new(IpAddr::from([127, 0, 0, 1]), https_port)];
-        if let Ok(ip) = lan_ip.parse::<IpAddr>() {
-            if !ip.is_loopback() {
-                https_addrs.push(SocketAddr::new(ip, https_port));
+        // Bind HTTPS on 0.0.0.0:{https_port} so ANY LAN interface (Wi-Fi, Ethernet, USB Apple) accepts connections
+        let all_lan_ips: Vec<String> = self
+            .network
+            .read()
+            .await
+            .interfaces
+            .iter()
+            .map(|i| i.ip.clone())
+            .collect();
+        let bind_any = SocketAddr::new(IpAddr::from([0, 0, 0, 0]), https_port);
+        let https_listeners: Vec<(SocketAddr, TcpListener)> = match TcpListener::bind(bind_any).await {
+            Ok(l) => vec![(bind_any, l)],
+            Err(_) => {
+                let mut bound = Vec::new();
+                let mut addrs = vec![SocketAddr::new(IpAddr::from([127, 0, 0, 1]), https_port)];
+                if let Ok(ip) = lan_ip.parse::<IpAddr>() {
+                    if !ip.is_loopback() {
+                        addrs.push(SocketAddr::new(ip, https_port));
+                    }
+                }
+                for a in addrs {
+                    let l = TcpListener::bind(a)
+                        .await
+                        .map_err(|e| format!("Nie można uruchomić HTTPS na {a}: {e}"))?;
+                    bound.push((a, l));
+                }
+                bound
             }
-        }
+        };
 
         let https_router = self.build_https_router();
-        for addr in https_addrs {
-            let listener = TcpListener::bind(addr)
-                .await
-                .map_err(|e| format!("Nie można uruchomić HTTPS na {addr}: {e}"))?;
+        for (addr, listener) in https_listeners {
             let acceptor = tls_acceptor.clone();
             let app = https_router.clone();
             let mut rx = shutdown_rx.clone();
             let logs = self.logs.clone();
-            logs.info("server", format!("Serwer HTTPS nasłuchuje na https://{addr}/"));
+            logs.info("server", format!("Serwer HTTPS nasłuchuje na https://{addr}/ (główne IP LAN: {lan_ip})"));
 
             tokio::spawn(async move {
                 loop {
@@ -441,32 +460,38 @@ impl PhoneCamRuntime {
             });
         }
 
-        // Bind LAN-only HTTP CA onboarding server (ONLY serves /ca.mobileconfig, /ca.cer, and setup guide)
-        if let Ok(ip) = lan_ip.parse::<IpAddr>() {
-            if !ip.is_loopback() {
-                let ca_addr = SocketAddr::new(ip, setup_port);
-                match TcpListener::bind(ca_addr).await {
-                    Ok(listener) => {
-                        let ca_router = self.build_lan_ca_router();
-                        let mut rx = shutdown_rx.clone();
-                        self.logs.info(
-                            "server",
-                            format!("Strona instalacji CA (jednorazowa) aktywna na http://{ca_addr}/"),
-                        );
-                        tokio::spawn(async move {
-                            let _ = axum::serve(listener, ca_router)
-                                .with_graceful_shutdown(async move {
-                                    let _ = rx.wait_for(|v| *v).await;
-                                })
-                                .await;
-                        });
-                    }
-                    Err(e) => {
-                        self.logs.warn(
-                            "server",
-                            format!("Nie udało się otworzyć portu CA HTTP {ca_addr}: {e}"),
-                        );
-                    }
+        // Bind LAN-only HTTP CA onboarding server on all detected LAN IPs (127.0.0.1:8080 stays strictly isolated for Desktop API)
+        let mut ca_ips = all_lan_ips;
+        if !ca_ips.contains(&lan_ip) {
+            ca_ips.push(lan_ip.clone());
+        }
+        for ip_str in ca_ips {
+            let Ok(ip) = ip_str.parse::<IpAddr>() else { continue };
+            if ip.is_loopback() {
+                continue;
+            }
+            let ca_addr = SocketAddr::new(ip, setup_port);
+            match TcpListener::bind(ca_addr).await {
+                Ok(listener) => {
+                    let ca_router = self.build_lan_ca_router();
+                    let mut rx = shutdown_rx.clone();
+                    self.logs.info(
+                        "server",
+                        format!("Strona instalacji CA (jednorazowa) aktywna na http://{ca_addr}/"),
+                    );
+                    tokio::spawn(async move {
+                        let _ = axum::serve(listener, ca_router)
+                            .with_graceful_shutdown(async move {
+                                let _ = rx.wait_for(|v| *v).await;
+                            })
+                            .await;
+                    });
+                }
+                Err(e) => {
+                    self.logs.warn(
+                        "server",
+                        format!("Nie udało się otworzyć portu CA HTTP {ca_addr}: {e}"),
+                    );
                 }
             }
         }

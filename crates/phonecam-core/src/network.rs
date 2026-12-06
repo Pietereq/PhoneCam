@@ -16,6 +16,10 @@ pub struct NetworkInterfaceInfo {
     pub prefix_length: u8,
     #[serde(default)]
     pub is_usb_tethering: bool,
+    #[serde(default)]
+    pub has_default_gateway: bool,
+    #[serde(default)]
+    pub is_virtual: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,20 +86,59 @@ pub fn get_hostname() -> String {
     "localhost".to_string()
 }
 
+pub fn rank_interfaces(mut list: Vec<NetworkInterfaceInfo>) -> Vec<NetworkInterfaceInfo> {
+    fn score(i: &NetworkInterfaceInfo) -> i32 {
+        let mut s = 0;
+        if i.is_virtual {
+            s -= 1000;
+        }
+        if i.has_default_gateway && !i.is_virtual {
+            s += 1000;
+        }
+        if i.is_usb_tethering {
+            s += 300;
+        }
+        if i.ip.starts_with("192.168.") {
+            s += 150;
+        } else if i.ip.starts_with("10.") || i.ip.starts_with("172.") {
+            s += 100;
+        }
+        // Common VM / VPN subnets even if adapter description was generic
+        if i.ip.starts_with("192.168.56.")
+            || i.ip.starts_with("192.168.137.")
+            || i.ip.starts_with("26.")
+            || i.ip.starts_with("100.64.")
+        {
+            s -= 600;
+        }
+        s
+    }
+    list.sort_by(|a, b| score(b).cmp(&score(a)).then_with(|| a.alias.cmp(&b.alias)));
+    list
+}
+
 pub fn detect_lan_interfaces() -> Vec<NetworkInterfaceInfo> {
     let ps = r#"
+$gwIndices = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty InterfaceIndex -Unique)
 $items = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
   Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' } |
   ForEach-Object {
     $ad = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue
     $desc = if ($ad) { "$($ad.InterfaceDescription) $($ad.Name)" } else { "$($_.InterfaceAlias)" }
-    $isUsb = ($desc -match 'Apple Mobile Device|iPhone|USB|RNDIS') -or ($_.IPAddress -like '172.20.10.*')
-    @{ alias = $_.InterfaceAlias; ip = $_.IPAddress; prefix_length = [int]$_.PrefixLength; is_usb_tethering = [bool]$isUsb }
+    $statusOk = (-not $ad) -or ($ad.Status.ToString() -eq 'Up')
+    if (-not $statusOk) { return }
+    $isUsb = ($desc -match 'Apple Mobile Device|iPhone|RNDIS') -or ($_.IPAddress -like '172.20.10.*')
+    $isVirt = (-not $isUsb) -and (($desc -match 'vEthernet|WSL|Hyper-V|VMware|VMnet|VirtualBox|Host-Only|Tailscale|ZeroTier|Hamachi|Radmin|WireGuard|TAP-Windows|OpenVPN|NordLynx|ProtonVPN|Mullvad|Docker|Bluetooth|Loopback|Virtual|Npcap|Wintun') -or ($_.IPAddress -like '192.168.56.*') -or ($_.IPAddress -like '26.*'))
+    $hasGw = $gwIndices -contains $_.InterfaceIndex
+    @{ alias = $_.InterfaceAlias; ip = $_.IPAddress; prefix_length = [int]$_.PrefixLength; is_usb_tethering = [bool]$isUsb; has_default_gateway = [bool]$hasGw; is_virtual = [bool]$isVirt }
   })
 if ($items.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $items -Compress }
 "#;
     match hidden_powershell(ps) {
-        Ok(json) if !json.is_empty() => serde_json::from_str(&json).unwrap_or_default(),
+        Ok(json) if !json.is_empty() => {
+            let parsed: Vec<NetworkInterfaceInfo> = serde_json::from_str(&json).unwrap_or_default();
+            rank_interfaces(parsed)
+        }
         _ => Vec::new(),
     }
 }
@@ -232,10 +275,11 @@ pub fn open_windows_ethernet_settings() -> Result<(), String> {
         .map_err(|e| format!("Nie udało się otworzyć Ustawień sieci Windows: {e}"))
 }
 
-/// Switches all active Public LAN interfaces to Private AND creates the LocalSubnet Firewall rule in one UAC prompt.
+/// Switches active Public LAN profiles to Private (best-effort, never aborting on virtual adapters)
+/// AND creates both TCP (8443,8080) and WebRTC LAN UDP LocalSubnet Firewall rules on Private+Public profiles.
 pub fn quick_fix_private_and_firewall(https_port: u16, setup_port: u16) -> Result<(), String> {
     let cmd = format!(
-        "Get-NetConnectionProfile | Where-Object {{ $_.IPv4Connectivity -ne 'Disconnected' -and $_.NetworkCategory.ToString() -eq 'Public' }} | ForEach-Object {{ Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction Stop }}; Get-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress LocalSubnet -Profile Private -Action Allow -ErrorAction Stop | Out-Null"
+        "Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object {{ $_.IPv4Connectivity -ne 'Disconnected' -and $_.NetworkCategory.ToString() -eq 'Public' }} | ForEach-Object {{ Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue }}; Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction Stop | Out-Null; New-NetFirewallRule -DisplayName 'PhoneCam LAN WebRTC (UDP)' -Direction Inbound -Protocol UDP -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction SilentlyContinue | Out-Null"
     );
     run_elevated_powershell(&cmd)
 }
@@ -249,7 +293,7 @@ pub fn set_network_profile_category(interface_index: u32, private: bool) -> Resu
     run_elevated_powershell(&cmd)
 }
 
-/// Enables or disables (removes) the PhoneCam Windows Firewall inbound rule (LocalSubnet only) via standard UAC prompt.
+/// Enables or disables (removes) the PhoneCam Windows Firewall inbound rules (LocalSubnet only) via standard UAC prompt.
 pub fn apply_firewall_rule(
     enable: bool,
     https_port: u16,
@@ -263,10 +307,47 @@ pub fn apply_firewall_rule(
             "Private"
         };
         format!(
-            "Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress LocalSubnet -Profile {profile} -Action Allow -ErrorAction Stop | Out-Null"
+            "Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress LocalSubnet -Profile {profile} -Action Allow -ErrorAction Stop | Out-Null; New-NetFirewallRule -DisplayName 'PhoneCam LAN WebRTC (UDP)' -Direction Inbound -Protocol UDP -RemoteAddress LocalSubnet -Profile {profile} -Action Allow -ErrorAction SilentlyContinue | Out-Null"
         )
     } else {
         "Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule".to_string()
     };
     run_elevated_powershell(&cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_physical_gateway_lan_above_virtual_and_vpn_adapters() {
+        let ranked = rank_interfaces(vec![
+            NetworkInterfaceInfo {
+                alias: "vEthernet (WSL)".into(),
+                ip: "172.24.16.1".into(),
+                prefix_length: 20,
+                is_usb_tethering: false,
+                has_default_gateway: false,
+                is_virtual: true,
+            },
+            NetworkInterfaceInfo {
+                alias: "Radmin VPN".into(),
+                ip: "26.10.20.30".into(),
+                prefix_length: 8,
+                is_usb_tethering: false,
+                has_default_gateway: false,
+                is_virtual: true,
+            },
+            NetworkInterfaceInfo {
+                alias: "Wi-Fi".into(),
+                ip: "192.168.1.42".into(),
+                prefix_length: 24,
+                is_usb_tethering: false,
+                has_default_gateway: true,
+                is_virtual: false,
+            },
+        ]);
+        assert_eq!(ranked[0].alias, "Wi-Fi");
+        assert_eq!(ranked[0].ip, "192.168.1.42");
+    }
 }

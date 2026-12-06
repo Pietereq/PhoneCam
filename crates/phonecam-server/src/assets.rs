@@ -66,6 +66,7 @@ pub fn render_ca_setup_html(mdns_host: &str, lan_ip: &str, https_port: u16) -> S
       <li>Dotknij <strong>Pozwól</strong> → <strong>Zamknij</strong>.</li>
       <li>Otwórz <strong>Ustawienia → Pobrano profil</strong> (lub <em>Ogólne → VPN i zarządzanie urządzeniami</em>) → <strong>Zainstaluj</strong>.</li>
       <li>Włącz pełne zaufanie: <strong>Ustawienia → Ogólne → To urządzenie → Zaufanie certyfikatom</strong> → włącz <strong>PhoneCam Local Root CA</strong>.</li>
+      <li><strong>Android (Chrome):</strong> Pobierz <code>.cer</code> powyżej i zainstaluj w <em>Ustawienia → Zabezpieczenia → Zainstaluj certyfikat CA</em> (lub otwórz link HTTPS poniżej i wybierz <em>Zaawansowane → Przejdź do strony</em>).</li>
       <li>Wróć na komputer i zeskanuj kod QR z zakładki <strong>Kamera</strong> (lub otwórz bezpośrednio):
         <a class="btn secondary" href="{ip_https}">2. Otwórz PhoneCam ({lan_ip})</a>
         <a class="btn ghost" href="{mdns_https}">Zapasowo przez mDNS: {mdns_https}</a>

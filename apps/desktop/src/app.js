@@ -403,7 +403,14 @@ function renderNetworkSection() {
     for (const iface of net.interfaces) {
       const opt = document.createElement('option');
       opt.value = iface.ip;
-      opt.textContent = `${iface.is_usb_tethering ? '[USB Apple] ' : ''}${iface.alias} — ${iface.ip}`;
+      const tag = iface.is_usb_tethering
+        ? '[USB Apple] '
+        : iface.is_virtual
+          ? '[Wirtualna/VPN] '
+          : iface.has_default_gateway
+            ? '[LAN Router] '
+            : '';
+      opt.textContent = `${tag}${iface.alias} — ${iface.ip}`;
       opt.selected = iface.ip === currentVal;
       sel.appendChild(opt);
     }

@@ -17,16 +17,76 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+fn query_app_path_registry(exe_name: &str) -> Option<PathBuf> {
+    let ps = format!(
+        "foreach ($root in @('HKCU:','HKLM:')) {{ $p = \"$root\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe_name}\"; if (Test-Path $p) {{ $v = (Get-ItemProperty -Path $p -ErrorAction SilentlyContinue).'(default)'; if ($v) {{ Write-Output $v.Trim('\"'); break }} }} }}"
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(s);
+    if p.exists() { Some(p) } else { None }
+}
+
+fn find_edge_core_exe() -> Option<PathBuf> {
+    for base in [
+        r"C:\Program Files (x86)\Microsoft\EdgeCore",
+        r"C:\Program Files\Microsoft\EdgeCore",
+    ] {
+        let Ok(entries) = std::fs::read_dir(base) else { continue };
+        let mut versions: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path().join("msedge.exe"))
+            .filter(|p| p.exists())
+            .collect();
+        versions.sort();
+        if let Some(latest) = versions.pop() {
+            return Some(latest);
+        }
+    }
+    None
+}
+
 fn find_app_browser() -> Option<PathBuf> {
-    let candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let mut candidates: Vec<PathBuf> = vec![
+        PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+        PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        PathBuf::from(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        PathBuf::from(r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        PathBuf::from(r"C:\Program Files\Vivaldi\Application\vivaldi.exe"),
     ];
-    for c in candidates {
-        let p = PathBuf::from(c);
+    if !local.is_empty() {
+        let lb = PathBuf::from(&local);
+        candidates.push(lb.join(r"Microsoft\Edge\Application\msedge.exe"));
+        candidates.push(lb.join(r"Google\Chrome\Application\chrome.exe"));
+        candidates.push(lb.join(r"BraveSoftware\Brave-Browser\Application\brave.exe"));
+        candidates.push(lb.join(r"Vivaldi\Application\vivaldi.exe"));
+        candidates.push(lb.join(r"Chromium\Application\chrome.exe"));
+        candidates.push(lb.join(r"Programs\Opera GX\opera.exe"));
+        candidates.push(lb.join(r"Programs\Opera\opera.exe"));
+    }
+    for p in candidates {
         if p.exists() {
+            return Some(p);
+        }
+    }
+    if let Some(core) = find_edge_core_exe() {
+        return Some(core);
+    }
+    for exe in ["msedge.exe", "chrome.exe", "brave.exe", "vivaldi.exe", "opera.exe"] {
+        if let Some(p) = query_app_path_registry(exe) {
             return Some(p);
         }
     }
@@ -40,6 +100,7 @@ fn spawn_app_window(url: &str) -> Option<Child> {
     if let Some(browser) = find_app_browser() {
         let child = Command::new(browser)
             .arg(format!("--app={url}"))
+            .arg("--new-window")
             .arg("--window-size=1360,900")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")

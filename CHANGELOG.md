@@ -5,6 +5,21 @@ Format wzorowany na [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), a 
 
 ---
 
+## [1.1.1] — 2026-12-06
+
+Ważna poprawka kompatybilności na różnych komputerach Windows 11 (okno aplikacji i łączenie telefonu w sieci LAN).
+
+### Naprawione
+- **Otwieranie w dedykowanym oknie aplikacji zamiast zwykłej karty przeglądarki:**
+  - Rozszerzono detekcję przeglądarek Chromium w `apps/launcher/src/main.rs` o ścieżki użytkownika `%LOCALAPPDATA%` (Chrome, Edge, Brave, Vivaldi, Chromium, Opera GX / Opera), instalacje `Microsoft\EdgeCore` (na odchudzonych Windows 11) oraz wpisy rejestru `App Paths` + flagę `--new-window`.
+- **Łączenie telefonu w tej samej sieci Wi-Fi/LAN na komputerach z wieloma kartami / VPN / WSL:**
+  - Inteligentny ranking interfejsów LAN (`rank_interfaces`): karta fizyczna z bramą domyślną (`0.0.0.0/0`) ma zawsze najwyższy priorytet, a wirtualne/VPN (`WSL`, `vEthernet`, `Hyper-V`, `VMware`, `VirtualBox`, `Radmin`, `Hamachi`, `Tailscale`, `ZeroTier`, `WireGuard`, `OpenVPN`) są spychane na koniec i oznaczane jako `[Wirtualna/VPN]`.
+  - Serwer HTTPS `:8443` nasłuchuje teraz na `0.0.0.0:8443`, a jednorazowa strona instalacji CA `:8080` na wszystkich aktywnych interfejsach LAN (z zachowaniem pełnej izolacji panelu sterowania na `127.0.0.1:8080`).
+  - Szybka naprawa sieci i zapory Windows nie przerywa już działania, gdy wirtualna karta zwróci błąd `Set-NetConnectionProfile`, oraz tworzy reguły `LocalSubnet` dla **TCP (8443, 8080)** i **UDP (WebRTC)** na profilach `Private,Public`.
+- **Instrukcja instalacji certyfikatu CA dla Androida (Chrome) obok iPhone'a (Safari)** na stronie `http://<IP>:8080/`.
+
+---
+
 ## [1.1.0] — 2026-12-04
 
 Duże wydanie skoncentrowane na codziennym komforcie pracy, niezawodności w tle oraz funkcjach studyjnych znanych z profesjonalnych aplikacji webcam — bez subskrypcji i bez chmury.
