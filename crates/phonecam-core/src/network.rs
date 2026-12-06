@@ -338,20 +338,23 @@ pub fn detect_app_browser_name() -> Option<String> {
     None
 }
 
+const PRIVATE_LAN_RANGES: &str = "LocalSubnet,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12";
+
 /// Switches active Public LAN profiles to Private (best-effort, never aborting on virtual adapters)
-/// AND creates both TCP (8443,8080), WebRTC LAN UDP, and PhoneCam.exe program Firewall rules on Private+Public profiles.
+/// AND creates TCP (8443,8080), WebRTC LAN UDP, and PhoneCam.exe program Firewall rules for all private RFC1918 LANs
+/// (supports dual-router / Wi-Fi Mesh setups like 192.168.0.x <-> 192.168.1.x while blocking public internet).
 pub fn quick_fix_private_and_firewall(https_port: u16, setup_port: u16) -> Result<(), String> {
     let exe_rule = std::env::current_exe()
         .ok()
         .map(|p| {
             let s = p.display().to_string().replace('\'', "''");
             format!(
-                "; New-NetFirewallRule -DisplayName 'PhoneCam App (LAN)' -Direction Inbound -Program '{s}' -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction SilentlyContinue | Out-Null"
+                "; New-NetFirewallRule -DisplayName 'PhoneCam App (LAN)' -Direction Inbound -Program '{s}' -RemoteAddress {PRIVATE_LAN_RANGES} -Profile Private,Public -Action Allow -ErrorAction SilentlyContinue | Out-Null"
             )
         })
         .unwrap_or_default();
     let cmd = format!(
-        "Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object {{ $_.IPv4Connectivity -ne 'Disconnected' -and $_.NetworkCategory.ToString() -eq 'Public' }} | ForEach-Object {{ Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue }}; Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction Stop | Out-Null; New-NetFirewallRule -DisplayName 'PhoneCam LAN WebRTC (UDP)' -Direction Inbound -Protocol UDP -RemoteAddress LocalSubnet -Profile Private,Public -Action Allow -ErrorAction SilentlyContinue | Out-Null{exe_rule}"
+        "Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object {{ $_.IPv4Connectivity -ne 'Disconnected' -and $_.NetworkCategory.ToString() -eq 'Public' }} | ForEach-Object {{ Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue }}; Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress {PRIVATE_LAN_RANGES} -Profile Private,Public -Action Allow -ErrorAction Stop | Out-Null; New-NetFirewallRule -DisplayName 'PhoneCam LAN WebRTC (UDP)' -Direction Inbound -Protocol UDP -RemoteAddress {PRIVATE_LAN_RANGES} -Profile Private,Public -Action Allow -ErrorAction SilentlyContinue | Out-Null{exe_rule}"
     );
     run_elevated_powershell(&cmd)
 }
@@ -365,7 +368,7 @@ pub fn set_network_profile_category(interface_index: u32, private: bool) -> Resu
     run_elevated_powershell(&cmd)
 }
 
-/// Enables or disables (removes) the PhoneCam Windows Firewall inbound rules (LocalSubnet only) via standard UAC prompt.
+/// Enables or disables (removes) the PhoneCam Windows Firewall inbound rules (RFC1918 private LANs only) via standard UAC prompt.
 pub fn apply_firewall_rule(
     enable: bool,
     https_port: u16,
@@ -378,8 +381,17 @@ pub fn apply_firewall_rule(
         } else {
             "Private"
         };
+        let exe_rule = std::env::current_exe()
+            .ok()
+            .map(|p| {
+                let s = p.display().to_string().replace('\'', "''");
+                format!(
+                    "; New-NetFirewallRule -DisplayName 'PhoneCam App (LAN)' -Direction Inbound -Program '{s}' -RemoteAddress {PRIVATE_LAN_RANGES} -Profile {profile} -Action Allow -ErrorAction SilentlyContinue | Out-Null"
+                )
+            })
+            .unwrap_or_default();
         format!(
-            "Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress LocalSubnet -Profile {profile} -Action Allow -ErrorAction Stop | Out-Null; New-NetFirewallRule -DisplayName 'PhoneCam LAN WebRTC (UDP)' -Direction Inbound -Protocol UDP -RemoteAddress LocalSubnet -Profile {profile} -Action Allow -ErrorAction SilentlyContinue | Out-Null"
+            "Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName '{FIREWALL_RULE_NAME}' -Direction Inbound -Protocol TCP -LocalPort {https_port},{setup_port} -RemoteAddress {PRIVATE_LAN_RANGES} -Profile {profile} -Action Allow -ErrorAction Stop | Out-Null; New-NetFirewallRule -DisplayName 'PhoneCam LAN WebRTC (UDP)' -Direction Inbound -Protocol UDP -RemoteAddress {PRIVATE_LAN_RANGES} -Profile {profile} -Action Allow -ErrorAction SilentlyContinue | Out-Null{exe_rule}"
         )
     } else {
         "Get-NetFirewallRule -DisplayName '*PhoneCam*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule".to_string()

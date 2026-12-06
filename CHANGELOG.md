@@ -5,6 +5,21 @@ Format wzorowany na [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), a 
 
 ---
 
+## [1.1.4] — 2026-12-06
+
+Poprawka połączeń w domowych sieciach z podwójnym routerem / Wi-Fi Mesh (`192.168.0.x ↔ 192.168.1.x`) oraz czyste liczniki diagnostyczne.
+
+### Naprawione
+- **Obsługa sieci Mesh i podwójnych routerów w Zaporze Windows (RFC1918):**
+  - Reguły Zapory Windows (`PhoneCam LAN Server (TCP)`, `PhoneCam LAN WebRTC (UDP)`, `PhoneCam App (LAN)`) akceptują teraz wszystkie prywatne podsieci domowe RFC1918 (`LocalSubnet`, `192.168.0.0/16`, `10.0.0.0/8`, `172.16.0.0/12`) zamiast wyłącznie pojedynczej podsieci `/24` (`LocalSubnet`). Dzięki temu telefon na Wi-Fi z drugiego routera/Mesh (np. `192.168.1.x` / `192.168.68.x`) łączy się bez problemu z komputerem na kablu Ethernet (`192.168.0.x`), przy jednoczesnym pełnym blokowaniu ruchu z Internetu.
+- **Czyste liczniki ruchu w checkliście diagnostycznej:**
+  - Wykluczono lokalne adresy IP samego komputera z liczników `https_tcp_hits` / `tls_errors`, dzięki czemu autotest portów nie nabija już fałszywych wpisów `tls handshake eof`.
+
+### Dodane
+- Dodano samodzielny skrypt diagnostyczny `scripts/PhoneCam-Diag.bat`.
+
+---
+
 ## [1.1.3] — 2026-12-06
 
 Interaktywna 8-punktowa **Checklista połączenia i diagnostyka (1-klik per funkcja)** w zakładce *Sieć i Firewall* ułatwiająca natychmiastowe namierzenie problemu z połączeniem telefonu.

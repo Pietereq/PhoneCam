@@ -17,7 +17,7 @@
 
 <br />
 
-### [Download Windows Installer (`PhoneCam-Setup-1.1.3.exe`)](https://github.com/Pietereq/PhoneCam/releases/latest)
+### [Download Windows Installer (`PhoneCam-Setup-1.1.4.exe`)](https://github.com/Pietereq/PhoneCam/releases/latest)
 
 *Built-in GitHub Releases auto-updater with **SHA-256** verification (`SHA256SUMS.txt`) and GitHub Actions build provenance attestation.*
 

@@ -489,6 +489,7 @@ impl PhoneCamRuntime {
         };
 
         let https_router = self.build_https_router();
+        let local_ips_set: Arc<Vec<String>> = Arc::new(all_lan_ips.clone());
         for (addr, listener) in https_listeners {
             let acceptor = tls_acceptor.clone();
             let app = https_router.clone();
@@ -498,6 +499,7 @@ impl PhoneCamRuntime {
             let tls_errs = self.tls_errors.clone();
             let last_peer = self.last_peer_ip.clone();
             let last_tls_err = self.last_tls_error.clone();
+            let own_ips = local_ips_set.clone();
             logs.info("server", format!("Serwer HTTPS nasłuchuje na https://{addr}/ (główne IP LAN: {lan_ip})"));
 
             tokio::spawn(async move {
@@ -515,15 +517,17 @@ impl PhoneCamRuntime {
                             let tls_errs = tls_errs.clone();
                             let last_peer = last_peer.clone();
                             let last_tls_err = last_tls_err.clone();
+                            let own_ips = own_ips.clone();
                             tokio::spawn(async move {
                                 let peer_ip = peer.ip();
-                                let is_external_lan = !peer_ip.is_loopback();
+                                let peer_str = peer_ip.to_string();
+                                let is_external_lan = !peer_ip.is_loopback() && !own_ips.iter().any(|ip| ip == &peer_str);
                                 if is_external_lan {
                                     tcp_hits.fetch_add(1, Ordering::Relaxed);
-                                    *last_peer.write().await = Some(peer_ip.to_string());
+                                    *last_peer.write().await = Some(peer_str.clone());
                                     conn_logs.info(
                                         "tcp",
-                                        format!("Połączenie przychodzące HTTPS od {}", peer_ip),
+                                        format!("Połączenie przychodzące HTTPS od {}", peer_str),
                                     );
                                 }
                                 let tls_stream = match acceptor.accept(tcp_stream).await {
@@ -534,7 +538,7 @@ impl PhoneCamRuntime {
                                             *last_tls_err.write().await = Some(e.to_string());
                                             conn_logs.warn(
                                                 "tls",
-                                                format!("Odrzucony handshake TLS od {}: {e}", peer_ip),
+                                                format!("Odrzucony handshake TLS od {}: {e}", peer_str),
                                             );
                                         }
                                         return;
