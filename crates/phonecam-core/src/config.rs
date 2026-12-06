@@ -134,6 +134,121 @@ pub struct SavedFxPreset {
     pub effects: StudioEffects,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    pub privacy: String,  // e.g. "Ctrl+Alt+P" or "F9" (empty = disabled)
+    pub freeze: String,   // e.g. "Ctrl+Alt+F"
+    pub snapshot: String, // e.g. "Ctrl+Alt+S"
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            privacy: "Ctrl+Alt+P".to_string(),
+            freeze: "Ctrl+Alt+F".to_string(),
+            snapshot: "Ctrl+Alt+S".to_string(),
+        }
+    }
+}
+
+/// Parses a human-readable keybind string (e.g. "Ctrl+Alt+P", "Shift+F9", "F10", "Numpad1")
+/// into Win32 `(fsModifiers, vk)` ready for `RegisterHotKey`. Returns `None` if empty or invalid.
+pub fn parse_hotkey_win32(spec: &str) -> Option<(u32, u32)> {
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_SHIFT: u32 = 0x0004;
+    const MOD_WIN: u32 = 0x0008;
+    const MOD_NOREPEAT: u32 = 0x4000;
+
+    let clean = spec.trim();
+    if clean.is_empty() {
+        return None;
+    }
+
+    let mut mods = MOD_NOREPEAT;
+    let mut vk: Option<u32> = None;
+
+    for raw_part in clean.split('+') {
+        let p = raw_part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let upper = p.to_ascii_uppercase();
+        match upper.as_str() {
+            "CTRL" | "CONTROL" => mods |= MOD_CONTROL,
+            "ALT" => mods |= MOD_ALT,
+            "SHIFT" => mods |= MOD_SHIFT,
+            "WIN" | "META" | "SUPER" => mods |= MOD_WIN,
+            _ => {
+                vk = match upper.as_str() {
+                    "SPACE" => Some(0x20),
+                    "ENTER" | "RETURN" => Some(0x0D),
+                    "TAB" => Some(0x09),
+                    "BACKSPACE" => Some(0x08),
+                    "INSERT" | "INS" => Some(0x2D),
+                    "DELETE" | "DEL" => Some(0x2E),
+                    "HOME" => Some(0x24),
+                    "END" => Some(0x23),
+                    "PAGEUP" | "PGUP" => Some(0x21),
+                    "PAGEDOWN" | "PGDN" => Some(0x22),
+                    "PAUSE" => Some(0x13),
+                    "SCROLLLOCK" => Some(0x91),
+                    "UP" | "ARROWUP" => Some(0x26),
+                    "DOWN" | "ARROWDOWN" => Some(0x28),
+                    "LEFT" | "ARROWLEFT" => Some(0x25),
+                    "RIGHT" | "ARROWRIGHT" => Some(0x27),
+                    "NUMPAD0" | "NUM0" => Some(0x60),
+                    "NUMPAD1" | "NUM1" => Some(0x61),
+                    "NUMPAD2" | "NUM2" => Some(0x62),
+                    "NUMPAD3" | "NUM3" => Some(0x63),
+                    "NUMPAD4" | "NUM4" => Some(0x64),
+                    "NUMPAD5" | "NUM5" => Some(0x65),
+                    "NUMPAD6" | "NUM6" => Some(0x66),
+                    "NUMPAD7" | "NUM7" => Some(0x67),
+                    "NUMPAD8" | "NUM8" => Some(0x68),
+                    "NUMPAD9" | "NUM9" => Some(0x69),
+                    "NUMPADMULTIPLY" | "NUM*" => Some(0x6A),
+                    "NUMPADADD" | "NUM+" => Some(0x6B),
+                    "NUMPADSUBTRACT" | "NUM-" => Some(0x6D),
+                    "NUMPADDECIMAL" | "NUM." => Some(0x6E),
+                    "NUMPADDIVIDE" | "NUM/" => Some(0x6F),
+                    "-" | "MINUS" => Some(0xBD),
+                    "=" | "EQUAL" => Some(0xBB),
+                    "[" | "BRACKETLEFT" => Some(0xDB),
+                    "]" | "BRACKETRIGHT" => Some(0xDD),
+                    ";" | "SEMICOLON" => Some(0xBA),
+                    "'" | "QUOTE" => Some(0xDE),
+                    "," | "COMMA" => Some(0xBC),
+                    "." | "PERIOD" => Some(0xBE),
+                    "/" | "SLASH" => Some(0xBF),
+                    "\\" | "BACKSLASH" => Some(0xDC),
+                    "`" | "BACKQUOTE" => Some(0xC0),
+                    s if s.starts_with('F') && s.len() <= 3 => {
+                        let num: u32 = s[1..].parse().ok()?;
+                        if (1..=24).contains(&num) {
+                            Some(0x6F + num)
+                        } else {
+                            None
+                        }
+                    }
+                    s if s.len() == 1 => {
+                        let ch = s.as_bytes()[0];
+                        if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
+                            Some(ch as u32)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+            }
+        }
+    }
+
+    vk.map(|code| (mods, code))
+}
+
 /// Remembered iPhone trusted for 1-tap PWA reconnection (stores only SHA-256 hash of token).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrustedDevice {
@@ -170,6 +285,7 @@ pub struct AppConfig {
     pub language: String,
     pub theme: String,
     pub effects: StudioEffects,
+    pub hotkeys: HotkeyConfig,
     pub saved_presets: Vec<SavedFxPreset>,
     pub trusted_devices: Vec<TrustedDevice>,
 }
@@ -194,6 +310,7 @@ impl Default for AppConfig {
             language: "pl".to_string(),
             theme: "graphite".to_string(),
             effects: StudioEffects::default(),
+            hotkeys: HotkeyConfig::default(),
             saved_presets: Vec::new(),
             trusted_devices: Vec::new(),
         }
@@ -242,5 +359,20 @@ impl AppConfig {
         let body = serde_json::to_string_pretty(self)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         fs::write(path, body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_custom_win32_hotkeys() {
+        assert_eq!(parse_hotkey_win32("Ctrl+Alt+P"), Some((0x4003, b'P' as u32)));
+        assert_eq!(parse_hotkey_win32("Shift+F9"), Some((0x4004, 0x78)));
+        assert_eq!(parse_hotkey_win32("F10"), Some((0x4000, 0x79)));
+        assert_eq!(parse_hotkey_win32("Numpad1"), Some((0x4000, 0x61)));
+        assert_eq!(parse_hotkey_win32(""), None);
+        assert_eq!(parse_hotkey_win32("Ctrl+Shift"), None);
     }
 }

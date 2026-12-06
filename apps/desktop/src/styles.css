@@ -1183,3 +1183,52 @@ html[data-theme="daylight"] .guide-box {
   gap: 8px;
   margin-top: 8px;
 }
+
+/* v1.1.2 Interactive Global Keybind Recorder */
+.hotkey-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hotkey-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 11px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.hotkey-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.hotkey-bind-btn {
+  min-width: 170px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--elevated);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.hotkey-bind-btn:hover {
+  border-color: var(--accent);
+}
+.hotkey-bind-btn.recording {
+  border-color: #e59f24;
+  background: #2b210d;
+  color: #fde68a;
+}
+.hotkey-bind-btn.empty {
+  color: var(--text-3);
+  font-weight: 500;
+}

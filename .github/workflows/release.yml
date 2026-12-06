@@ -38,10 +38,8 @@ jobs:
 
           $setupHash = (Get-FileHash "dist/PhoneCam-Setup-$ver.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           $portHash  = (Get-FileHash "dist/PhoneCam-$ver-portable.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-          @(
-            "$setupHash  PhoneCam-Setup-$ver.exe"
-            "$portHash  PhoneCam-$ver-portable.exe"
-          ) | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding UTF8
+          $sumsText = "$setupHash  PhoneCam-Setup-$ver.exe`n$portHash  PhoneCam-$ver-portable.exe`n"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist/SHA256SUMS.txt"), $sumsText, [System.Text.UTF8Encoding]::new($false))
 
       - name: Attest build provenance (SLSA)
         uses: actions/attest-build-provenance@v1

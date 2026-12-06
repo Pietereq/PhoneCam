@@ -18,7 +18,7 @@
             <circle cx="18" cy="8" r="1.2" fill="#e5484d"/>
           </svg>
           <span class="brand-title">PhoneCam</span>
-          <span class="version-tag" id="appVersionTag">v1.1.1</span>
+          <span class="version-tag" id="appVersionTag">v1.1.2</span>
         </div>
 
         <nav class="tabs" role="tablist">
@@ -198,7 +198,7 @@
           <div class="panel-head">
             <div>
               <h2>Studio FX · Kadr i obraz na żywo</h2>
-              <p class="panel-sub">Działa na żywo w podglądzie, wirtualnej kamerze Windows oraz w OBS · Skróty globalne: <code>Ctrl+Alt+P</code> (BRB), <code>Ctrl+Alt+F</code> (Zamroź), <code>Ctrl+Alt+S</code> (PNG).</p>
+              <p class="panel-sub">Działa na żywo w podglądzie, wirtualnej kamerze Windows oraz w OBS · Skróty globalne: <span id="studioHotkeysSummary"><code>Ctrl+Alt+P</code> (BRB), <code>Ctrl+Alt+F</code> (Zamroź), <code>Ctrl+Alt+S</code> (PNG)</span> · <button type="button" id="btnEditHotkeysLink" class="link-btn">Zmień skróty →</button></p>
             </div>
             <div class="head-actions">
               <button type="button" id="btnPrivacy" class="btn btn-sm">Prywatność / BRB</button>
@@ -463,6 +463,54 @@
               <div class="setting-desc">Zatrzymuje serwer HTTPS, zamyka kamerę wirtualną i usuwa ikonę z zasobnika.</div>
             </div>
             <button type="button" id="btnQuitApp" class="btn btn-danger btn-sm" data-i18n="btn_quit">Zakończ PhoneCam</button>
+          </div>
+        </section>
+
+        <section id="hotkeysCard" class="panel-card full-span">
+          <div class="panel-head">
+            <div>
+              <h2 data-i18n="hk_title">Globalne skróty klawiszowe Windows</h2>
+              <p class="panel-sub" data-i18n="hk_sub">Kliknij wybrany przycisk skrótu, wciśnij dowolny klawisz lub kombinację na klawiaturze (np. F9, Ctrl+Shift+B, Numpad1), a następnie kliknij „Zapisz skróty”. Działają natychmiast w tle i w grach.</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" id="btnResetHotkeys" class="btn btn-sm">Przywróć domyślne</button>
+              <button type="button" id="btnSaveHotkeys" class="btn btn-primary btn-sm">Zapisz skróty</button>
+            </div>
+          </div>
+
+          <div class="hotkey-grid">
+            <div class="hotkey-row">
+              <div class="setting-info">
+                <div class="setting-title">Przełącz Prywatność / BRB</div>
+                <div class="setting-desc">Natychmiastowo zasłania lub odsłania kamerę (plansza BRB / własny obrazek).</div>
+              </div>
+              <div class="hotkey-controls">
+                <button type="button" id="hkBtnPrivacy" class="hotkey-bind-btn" data-hk="privacy">Ctrl+Alt+P</button>
+                <button type="button" class="btn btn-sm" data-hk-clear="privacy" title="Wyłącz skrót">Wyczyść</button>
+              </div>
+            </div>
+
+            <div class="hotkey-row">
+              <div class="setting-info">
+                <div class="setting-title">Zamroź / Odmroź klatkę</div>
+                <div class="setting-desc">Zatrzymuje bieżącą klatkę w podglądzie, wirtualnej kamerze i OBS.</div>
+              </div>
+              <div class="hotkey-controls">
+                <button type="button" id="hkBtnFreeze" class="hotkey-bind-btn" data-hk="freeze">Ctrl+Alt+F</button>
+                <button type="button" class="btn btn-sm" data-hk-clear="freeze" title="Wyłącz skrót">Wyczyść</button>
+              </div>
+            </div>
+
+            <div class="hotkey-row">
+              <div class="setting-info">
+                <div class="setting-title">Zapisz zdjęcie PNG</div>
+                <div class="setting-desc">Zapisuje bieżącą klatkę z kamery (ze Studio FX) do pliku PNG.</div>
+              </div>
+              <div class="hotkey-controls">
+                <button type="button" id="hkBtnSnapshot" class="hotkey-bind-btn" data-hk="snapshot">Ctrl+Alt+S</button>
+                <button type="button" class="btn btn-sm" data-hk-clear="snapshot" title="Wyłącz skrót">Wyczyść</button>
+              </div>
+            </div>
           </div>
         </section>
 

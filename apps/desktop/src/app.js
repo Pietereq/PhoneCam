@@ -32,6 +32,9 @@ let currentLang = 'pl';
 let effectsSaveTimer = null;
 const fpsHistory = [];
 let detectedUsbIp = null;
+let hotkeysHydrated = false;
+let draftHotkeys = { privacy: 'Ctrl+Alt+P', freeze: 'Ctrl+Alt+F', snapshot: 'Ctrl+Alt+S' };
+let recordingHotkeyField = null; // 'privacy' | 'freeze' | 'snapshot' | null
 
 const I18N = {
   pl: {
@@ -51,6 +54,8 @@ const I18N = {
     lbl_vignette: 'Winieta',
     lbl_blur: 'Blur tła',
     btn_save_preset: 'Zapisz preset',
+    hk_title: 'Globalne skróty klawiszowe Windows',
+    hk_sub: 'Kliknij przycisk skrótu, wciśnij dowolny klawisz lub kombinację na klawiaturze (np. F9, Ctrl+Shift+B, Numpad1), a potem kliknij „Zapisz skróty”.',
     trusted_title: 'Zaufane urządzenia iPhone (1-klik PWA bez QR)',
     set_pause_obs: 'Wstrzymaj podgląd w oknie, gdy OBS jest aktywny',
     set_tray: 'Minimalizuj do zasobnika (System Tray) przy zamknięciu okna',
@@ -85,6 +90,8 @@ const I18N = {
     lbl_vignette: 'Vignette',
     lbl_blur: 'Bg Blur',
     btn_save_preset: 'Save Preset',
+    hk_title: 'Global Windows Keyboard Shortcuts',
+    hk_sub: 'Click a keybind button, press any key or combo on your keyboard (e.g. F9, Ctrl+Shift+B, Numpad1), then click Save Shortcuts.',
     trusted_title: 'Trusted iPhone Devices (1-Tap PWA without QR)',
     set_pause_obs: 'Pause window preview when OBS is active',
     set_tray: 'Minimize to System Tray when closing window',
@@ -564,6 +571,12 @@ function renderState() {
     applyLanguage(state.config.language);
     langHydrated = true;
   }
+  if (!hotkeysHydrated && state.config.hotkeys) {
+    draftHotkeys = { ...draftHotkeys, ...state.config.hotkeys };
+    hotkeysHydrated = true;
+    renderHotkeysUi();
+  }
+  updateStudioHotkeysSummary(state.config.hotkeys || draftHotkeys);
   if (!wizardPrompted) {
     wizardPrompted = true;
     if (!state.config.onboarding_completed && (state.network.warnings?.length > 0)) {
@@ -699,6 +712,72 @@ function renderEffectsUi() {
   $('valPortraitBlur').textContent = `${localEffects.portrait_blur ?? 0}%`;
 }
 
+function updateStudioHotkeysSummary(hk) {
+  const host = $('studioHotkeysSummary');
+  if (!host || !hk) return;
+  const fmt = (v) => (v && v.trim() ? `<code>${v}</code>` : '<code>wył.</code>');
+  host.innerHTML = `${fmt(hk.privacy)} (BRB), ${fmt(hk.freeze)} (Zamroź), ${fmt(hk.snapshot)} (PNG)`;
+}
+
+function renderHotkeysUi() {
+  const map = [
+    ['privacy', 'hkBtnPrivacy'],
+    ['freeze', 'hkBtnFreeze'],
+    ['snapshot', 'hkBtnSnapshot'],
+  ];
+  for (const [field, btnId] of map) {
+    const btn = $(btnId);
+    if (!btn) continue;
+    const isRec = recordingHotkeyField === field;
+    const val = (draftHotkeys[field] || '').trim();
+    btn.classList.toggle('recording', isRec);
+    btn.classList.toggle('empty', !isRec && !val);
+    if (isRec) {
+      btn.textContent = 'Wciśnij klawisz... (Esc)';
+    } else {
+      btn.textContent = val || 'Brak (kliknij, aby ustawić)';
+    }
+  }
+}
+
+function keyEventToHotkeyString(ev) {
+  // Ignore bare modifier presses until user presses the actual trigger key
+  if (['Control', 'Alt', 'Shift', 'Meta', 'OS'].includes(ev.key)) {
+    return null;
+  }
+  const parts = [];
+  if (ev.ctrlKey) parts.push('Ctrl');
+  if (ev.altKey) parts.push('Alt');
+  if (ev.shiftKey) parts.push('Shift');
+
+  let keyName = '';
+  const code = ev.code || '';
+  if (/^Key[A-Z]$/.test(code)) {
+    keyName = code.slice(3);
+  } else if (/^Digit[0-9]$/.test(code)) {
+    keyName = code.slice(5);
+  } else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) {
+    keyName = code;
+  } else if (/^Numpad[0-9]$/.test(code)) {
+    keyName = code;
+  } else if (
+    ['Space', 'Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'Pause', 'ScrollLock',
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'Backspace',
+      'NumpadMultiply', 'NumpadAdd', 'NumpadSubtract', 'NumpadDecimal', 'NumpadDivide',
+      'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Semicolon', 'Quote',
+      'Comma', 'Period', 'Slash', 'Backslash', 'Backquote'].includes(code)
+  ) {
+    keyName = code;
+  } else if (ev.key && ev.key.length === 1 && /[a-zA-Z0-9]/.test(ev.key)) {
+    keyName = ev.key.toUpperCase();
+  } else {
+    return null;
+  }
+
+  parts.push(keyName);
+  return parts.join('+');
+}
+
 function renderSavedPresets() {
   const host = $('savedPresetsList');
   if (!host || !state) return;
@@ -755,6 +834,64 @@ function wireEvents() {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   }
   $('btnGoNetwork').addEventListener('click', () => switchTab('network'));
+  $('btnEditHotkeysLink').addEventListener('click', () => {
+    switchTab('network');
+    $('hotkeysCard')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+
+  // Interactive Click-to-Record Global Keybinds
+  for (const btn of document.querySelectorAll('.hotkey-bind-btn')) {
+    btn.addEventListener('click', () => {
+      const field = btn.dataset.hk;
+      recordingHotkeyField = recordingHotkeyField === field ? null : field;
+      renderHotkeysUi();
+    });
+  }
+  for (const btn of document.querySelectorAll('[data-hk-clear]')) {
+    btn.addEventListener('click', () => {
+      const field = btn.getAttribute('data-hk-clear');
+      if (recordingHotkeyField === field) recordingHotkeyField = null;
+      draftHotkeys[field] = '';
+      renderHotkeysUi();
+    });
+  }
+  window.addEventListener('keydown', (ev) => {
+    if (!recordingHotkeyField) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.key === 'Escape') {
+      recordingHotkeyField = null;
+      renderHotkeysUi();
+      return;
+    }
+    const combo = keyEventToHotkeyString(ev);
+    if (!combo) return;
+    draftHotkeys[recordingHotkeyField] = combo;
+    recordingHotkeyField = null;
+    renderHotkeysUi();
+    showToast(`Przypisano „${combo}” — kliknij „Zapisz skróty”, aby aktywować w Windows.`);
+  }, true);
+
+  $('btnSaveHotkeys').addEventListener('click', async () => {
+    recordingHotkeyField = null;
+    try {
+      await api('/api/hotkeys', { method: 'POST', body: JSON.stringify(draftHotkeys) });
+      await refreshState(false);
+      renderHotkeysUi();
+      showToast('Zapisano i aktywowano nowe globalne skróty klawiszowe!');
+    } catch (err) {
+      showToast(`Błąd zapisu skrótów: ${err.message}`);
+    }
+  });
+
+  $('btnResetHotkeys').addEventListener('click', async () => {
+    recordingHotkeyField = null;
+    draftHotkeys = { privacy: 'Ctrl+Alt+P', freeze: 'Ctrl+Alt+F', snapshot: 'Ctrl+Alt+S' };
+    await api('/api/hotkeys', { method: 'POST', body: JSON.stringify(draftHotkeys) });
+    await refreshState(false);
+    renderHotkeysUi();
+    showToast('Przywrócono domyślne skróty klawiszowe (Ctrl+Alt+P/F/S).');
+  });
 
   $('qrModePair').addEventListener('click', () => { qrMode = 'pair'; renderQrSection(); });
   $('qrModeCa').addEventListener('click', () => { qrMode = 'ca'; renderQrSection(); });

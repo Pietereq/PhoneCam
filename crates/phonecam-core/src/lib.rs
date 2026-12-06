@@ -5,8 +5,8 @@ pub mod updater;
 pub mod vcam;
 
 pub use config::{
-    AppConfig, CameraFacing, FpsMode, SavedFxPreset, StudioEffects, TrustedDevice, VideoQuality,
-    hash_trusted_token,
+    AppConfig, CameraFacing, FpsMode, HotkeyConfig, SavedFxPreset, StudioEffects, TrustedDevice,
+    VideoQuality, hash_trusted_token, parse_hotkey_win32,
 };
 pub use logging::{LogEntry, LogRing};
 pub use network::{

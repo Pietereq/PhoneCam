@@ -212,7 +212,9 @@ async fn main() {
     }
 
     let (tray_tx, mut tray_rx) = mpsc::unbounded_channel::<TrayCommand>();
-    let tray_handle = spawn_tray(tray_tx.clone());
+    let initial_hotkeys = runtime.config.read().await.hotkeys.clone();
+    let tray_handle = spawn_tray(tray_tx.clone(), initial_hotkeys);
+    let mut hotkeys_rx = runtime.subscribe_hotkeys();
     let ui_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
     let bg_vcam_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
     let setup_port = cfg.setup_http_port;
@@ -324,6 +326,10 @@ async fn main() {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
             _ = quit_rx.wait_for(|v| *v) => break,
+            Ok(()) = hotkeys_rx.changed() => {
+                let next_hk = hotkeys_rx.borrow().clone();
+                tray_handle.update_hotkeys(next_hk);
+            }
             Some(cmd) = tray_rx.recv() => {
                 match cmd {
                     TrayCommand::OpenWindow => {

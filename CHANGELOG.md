@@ -5,6 +5,23 @@ Format wzorowany na [Keep a Changelog](https://keepachangelog.com/pl/1.1.0/), a 
 
 ---
 
+## [1.1.2] — 2026-12-06
+
+Poprawka wbudowanego aktualizatora (SHA-256 bez UTF-8 BOM) oraz pełny edytor własnych globalnych skrótów klawiszowych.
+
+### Dodane
+- **Konfigurowalne globalne skróty klawiszowe (kliknij → wciśnij klawisz → zapisz):**
+  - Nowa sekcja **Globalne skróty klawiszowe Windows** w zakładce *Sieć i Firewall* (z szybkim skrótem *„Zmień skróty →”* w Studio FX).
+  - Obsługa zarówno pojedynczych klawiszy (np. `F9`, `F10`, `Pause`, `Insert`, `Numpad1`), jak i kombinacji (`Ctrl+Shift+B`, `Alt+Z`, itp.) dla akcji **Prywatność / BRB**, **Zamroź klatkę** oraz **Zdjęcie PNG**, z możliwością wyczyszczenia lub przywrócenia domyślnych.
+  - Natychmiastowe przeładowanie w Win32 `RegisterHotKey` i w menu zasobnika bez restartu aplikacji (`POST /api/hotkeys`).
+
+### Naprawione
+- **Naprawiono pobieranie aktualizacji z GitHub (`Brak wpisu SHA-256 ... w SHA256SUMS.txt`):**
+  - `updater.rs` pobiera teraz `SHA256SUMS.txt` bezpośrednio do pliku tymczasowego (`-OutFile`) zamiast niepewnego `.Content` w PowerShell 5.1 oraz usuwa ewentualny UTF-8 BOM (`\u{FEFF}`).
+  - Pliki `SHA256SUMS.txt` w wydaniach (lokalnie i w `.github/workflows/release.yml`) zapisywane są wyłącznie jako czysty UTF-8 bez BOM, dzięki czemu również starsze wersje mogą poprawnie zaktualizować się jednym kliknięciem.
+
+---
+
 ## [1.1.1] — 2026-12-06
 
 Ważna poprawka kompatybilności na różnych komputerach Windows 11 (okno aplikacji i łączenie telefonu w sieci LAN).

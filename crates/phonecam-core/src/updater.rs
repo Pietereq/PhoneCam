@@ -61,15 +61,19 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 }
 
 pub fn lookup_sha256_in_sums(sums_text: &str, filename: &str) -> Option<String> {
-    for line in sums_text.lines() {
-        let trimmed = line.trim();
+    let clean_text = sums_text.trim_start_matches('\u{FEFF}');
+    for line in clean_text.lines() {
+        let trimmed = line.trim().trim_start_matches('\u{FEFF}');
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         let mut parts = trimmed.split_whitespace();
-        let hash = parts.next()?;
+        let hash = parts.next()?.trim_start_matches('\u{FEFF}');
         let name = parts.next()?.trim_start_matches('*');
-        if name.eq_ignore_ascii_case(filename) && hash.len() == 64 {
+        if name.eq_ignore_ascii_case(filename)
+            && hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
             return Some(hash.to_lowercase());
         }
     }
@@ -179,12 +183,17 @@ pub fn download_and_launch_installer(status: &UpdateStatus) -> Result<String, St
     // Verify SHA-256 integrity against SHA256SUMS.txt if present on the Release
     if let (Some(sums_url), Some(filename)) = (&status.sha256_sums_url, &status.installer_filename) {
         if sums_url.starts_with(&expected_prefix) {
+            let sums_path = std::env::temp_dir().join("PhoneCam-SHA256SUMS.txt");
             let safe_sums = sums_url.replace('\'', "''");
+            let safe_sums_out = sums_path.display().to_string().replace('\'', "''");
             let sums_ps = format!(
-                "$ProgressPreference = 'SilentlyContinue'; (Invoke-WebRequest -Uri '{safe_sums}' -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop).Content"
+                "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '{safe_sums}' -OutFile '{safe_sums_out}' -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop"
             );
-            let sums_text = crate::network::run_hidden_powershell_public(&sums_ps)
+            crate::network::run_hidden_powershell_public(&sums_ps)
                 .map_err(|e| format!("Nie udało się pobrać SHA256SUMS.txt do weryfikacji: {e}"))?;
+            let sums_text = fs::read_to_string(&sums_path)
+                .map_err(|e| format!("Nie można odczytać SHA256SUMS.txt: {e}"))?;
+            let _ = fs::remove_file(&sums_path);
             let expected_hash = lookup_sha256_in_sums(&sums_text, filename)
                 .ok_or_else(|| format!("Brak wpisu SHA-256 dla {filename} w SHA256SUMS.txt."))?;
             let bytes = fs::read(&out_path)
@@ -233,7 +242,11 @@ mod tests {
 
     #[test]
     fn verifies_sha256_sums_line_parsing() {
-        let sample = "a".repeat(64) + "  PhoneCam-Setup-1.0.0.exe\n" + &"b".repeat(64) + " *PhoneCam-1.0.0-portable.exe\n";
+        let sample = "\u{FEFF}".to_string()
+            + &"a".repeat(64)
+            + "  PhoneCam-Setup-1.0.0.exe\r\n"
+            + &"b".repeat(64)
+            + " *PhoneCam-1.0.0-portable.exe\n";
         assert_eq!(
             lookup_sha256_in_sums(&sample, "PhoneCam-Setup-1.0.0.exe"),
             Some("a".repeat(64))

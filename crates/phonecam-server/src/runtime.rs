@@ -11,9 +11,9 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as HyperAutoBuilder;
 use hyper_util::service::TowerToHyperService;
 use phonecam_core::{
-    AppConfig, CameraFacing, FpsMode, LogRing, SavedFxPreset, StudioEffects, SystemNetworkSnapshot,
-    TrustedDevice, UpdateStatus, VideoQuality, VirtualCameraInfo, VirtualCameraWriter,
-    apply_firewall_rule, check_github_update, download_and_launch_installer,
+    AppConfig, CameraFacing, FpsMode, HotkeyConfig, LogRing, SavedFxPreset, StudioEffects,
+    SystemNetworkSnapshot, TrustedDevice, UpdateStatus, VideoQuality, VirtualCameraInfo,
+    VirtualCameraWriter, apply_firewall_rule, check_github_update, download_and_launch_installer,
     inspect_virtual_camera_driver, inspect_windows_network, is_windows_startup_enabled,
     open_url_in_browser, open_windows_ethernet_settings, quick_fix_private_and_firewall,
     register_virtual_camera_driver, rename_virtual_camera_device, set_network_profile_category,
@@ -96,6 +96,7 @@ pub struct PhoneCamRuntime {
     vcam: Arc<std::sync::Mutex<VcamRuntime>>,
     update_status: Arc<RwLock<UpdateStatus>>,
     quit_tx: watch::Sender<bool>,
+    hotkeys_tx: watch::Sender<HotkeyConfig>,
     ca_profile_downloaded: Arc<AtomicBool>,
     https_phone_verified: Arc<AtomicBool>,
 }
@@ -163,6 +164,7 @@ impl PhoneCamRuntime {
         );
 
         let (quit_tx, _quit_rx) = watch::channel(false);
+        let (hotkeys_tx, _hotkeys_rx) = watch::channel(config.hotkeys.clone());
 
         Ok(Self {
             config: Arc::new(RwLock::new(config)),
@@ -180,6 +182,7 @@ impl PhoneCamRuntime {
             })),
             update_status: Arc::new(RwLock::new(UpdateStatus::default())),
             quit_tx,
+            hotkeys_tx,
             ca_profile_downloaded: Arc::new(AtomicBool::new(false)),
             https_phone_verified: Arc::new(AtomicBool::new(false)),
         })
@@ -187,6 +190,10 @@ impl PhoneCamRuntime {
 
     pub fn subscribe_quit(&self) -> watch::Receiver<bool> {
         self.quit_tx.subscribe()
+    }
+
+    pub fn subscribe_hotkeys(&self) -> watch::Receiver<HotkeyConfig> {
+        self.hotkeys_tx.subscribe()
     }
 
     pub fn request_quit(&self) {
@@ -725,6 +732,7 @@ impl PhoneCamRuntime {
             .route("/api/trusted/clear", post(api_trusted_clear_handler))
             .route("/api/presets/save", post(api_preset_save_handler))
             .route("/api/presets/delete", post(api_preset_delete_handler))
+            .route("/api/hotkeys", post(api_hotkeys_handler))
             .route("/api/app/quit", post(api_app_quit_handler))
             .route("/api/camera/facing", post(api_facing_handler))
             .route("/api/camera/disconnect", post(api_disconnect_handler))
@@ -1464,6 +1472,33 @@ async fn api_preset_delete_handler(
         .retain(|p| !p.name.eq_ignore_ascii_case(req.name.trim()));
     let _ = cfg.save();
     Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_hotkeys_handler(
+    State(rt): State<PhoneCamRuntime>,
+    Json(req): Json<HotkeyConfig>,
+) -> impl IntoResponse {
+    let clean = HotkeyConfig {
+        privacy: req.privacy.trim().chars().take(32).collect(),
+        freeze: req.freeze.trim().chars().take(32).collect(),
+        snapshot: req.snapshot.trim().chars().take(32).collect(),
+    };
+    {
+        let mut cfg = rt.config.write().await;
+        cfg.hotkeys = clean.clone();
+        let _ = cfg.save();
+    }
+    let _ = rt.hotkeys_tx.send(clean.clone());
+    rt.logs.info(
+        "hotkeys",
+        format!(
+            "Zapisano globalne skróty: BRB={}, Zamroź={}, PNG={}.",
+            if clean.privacy.is_empty() { "wył." } else { &clean.privacy },
+            if clean.freeze.is_empty() { "wył." } else { &clean.freeze },
+            if clean.snapshot.is_empty() { "wył." } else { &clean.snapshot },
+        ),
+    );
+    Json(serde_json::json!({ "ok": true, "hotkeys": clean }))
 }
 
 async fn api_app_quit_handler(State(rt): State<PhoneCamRuntime>) -> impl IntoResponse {
